@@ -7,7 +7,6 @@
 local.properties
 app/config.properties
 app/signing.properties
-purr-server/.env
 
 # IDE
 .idea/
