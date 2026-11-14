@@ -25,7 +25,7 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.Purr"
         android:usesCleartextTraffic="${usesCleartextTraffic}"
         tools:targetApi="33">
         <!-- Sentry is initialized conditionally from PurrApplication after the DSN is read

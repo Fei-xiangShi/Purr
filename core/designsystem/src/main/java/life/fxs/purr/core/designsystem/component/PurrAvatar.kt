@@ -12,6 +12,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -41,12 +42,15 @@ fun PurrAvatar(
             if (avatarUrl.isNullOrBlank()) {
                 AvatarPlaceholder(contentDescription)
             } else {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context)
+                val request = remember(context, avatarUrl) {
+                    ImageRequest.Builder(context)
                         .data(avatarUrl)
                         .size(256)
                         .crossfade(true)
-                        .build(),
+                        .build()
+                }
+                SubcomposeAsyncImage(
+                    model = request,
                     contentDescription = contentDescription,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,

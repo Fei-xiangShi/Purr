@@ -3,6 +3,9 @@ package life.fxs.purr.feature.call
 import android.content.Context
 import android.view.View
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -157,7 +160,7 @@ internal fun BrowserWatchLinkCard(state: CallScreenShareState, modifier: Modifie
                     runCatching { uriHandler.openUri(link) }.onFailure {
                         Toast.makeText(context, "无法打开浏览器，请复制链接后打开", Toast.LENGTH_SHORT).show()
                     }
-                }) { Text("打开观看") }
+                }) { Text("浏览器打开") }
             }
         }
     }
@@ -183,7 +186,7 @@ internal fun LocalScreenShareStatus(state: CallScreenShareState) {
         text = "$sourceLabel · $statusLabel",
         style = MaterialTheme.typography.labelLarge,
         color = if (state.localState is LocalScreenShareState.Failed) {
-            Color(0xFFFFB4AB)
+            MaterialTheme.colorScheme.error
         } else {
             Color.White.copy(alpha = 0.82f)
         },
@@ -243,7 +246,7 @@ internal fun RemoteScreenSharePanel(
                 if (state.remoteState == RemoteScreenShareUiState.Failed) {
                     Text(
                         state.errorMessage ?: "节目流播放失败，语音通话仍然可用",
-                        color = Color(0xFFFFB4AB), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                     )
                     if (state.session?.status == life.fxs.purr.domain.call.model.ScreenShareStatus.Live) {
                         TextButton(onClick = onRetry) { Text("重试播放") }
@@ -251,9 +254,14 @@ internal fun RemoteScreenSharePanel(
                 }
             }
         }
-        if (controlsVisible) {
+        AnimatedVisibility(
+            visible = controlsVisible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
             Row(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                modifier = Modifier.fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f))
                     .then(if (fullscreen) Modifier.windowInsetsPadding(
                         WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
@@ -420,15 +428,15 @@ private fun CopyableCredential(label: String, value: String) {
 
 private fun CallScreenShareState.remoteStatusLabel(): String = when (remoteState) {
     RemoteScreenShareUiState.None -> "暂无屏幕共享"
-    RemoteScreenShareUiState.Preparing -> "对方正在准备投屏"
+    RemoteScreenShareUiState.Preparing -> if (isOwnedByCurrentUser) "等待 OBS 开始推流" else "对方正在准备投屏"
     RemoteScreenShareUiState.Connecting -> "正在连接共享画面"
     RemoteScreenShareUiState.Buffering -> "直播缓冲中"
     RemoteScreenShareUiState.Live -> "直播中"
     RemoteScreenShareUiState.Failed -> "节目流播放失败"
-    RemoteScreenShareUiState.Stopped -> "对方已停止投屏"
+    RemoteScreenShareUiState.Stopped -> if (isOwnedByCurrentUser) "OBS 推流已停止" else "对方已停止投屏"
 }
 
 internal val CallScreenShareState.shouldShowRemotePanel: Boolean
-    get() = !isOwnedByCurrentUser && session != null &&
+    get() = session != null && session.isWatchableInApp(isOwnedByCurrentUser) &&
         remoteState != RemoteScreenShareUiState.None &&
         remoteState != RemoteScreenShareUiState.Stopped

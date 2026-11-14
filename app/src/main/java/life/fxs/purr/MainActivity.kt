@@ -1,5 +1,13 @@
 package life.fxs.purr
 
+import android.graphics.Color
+import android.view.WindowManager
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -39,16 +47,32 @@ class MainActivity : ComponentActivity() {
     ) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android 15 already draws this app edge to edge (targetSdk 35). Opt in on older
+        // releases too so every device gets the same full-bleed dark surfaces, and ask for
+        // IME insets so the padded, scrollable screens stay usable above the keyboard.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         updatePendingCallRequest(intent)
         setContent {
             PurrTheme {
-                PurrNavHost(
-                    initialCallRequest = pendingCallRequest,
-                    onCallRequestConsumed = ::consumeCallRequest,
-                    onCallSurfaceVisibilityChanged = callOverlayVisibilityStore::setCallSurfaceVisible,
-                    onRecordingDownload = ::downloadRecording,
-                )
+                // Paints the theme background behind every destination so the grey platform
+                // window never shows through navigation cross-fades or the loading gate.
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    PurrNavHost(
+                        initialCallRequest = pendingCallRequest,
+                        onCallRequestConsumed = ::consumeCallRequest,
+                        onCallSurfaceVisibilityChanged = callOverlayVisibilityStore::setCallSurfaceVisible,
+                        onRecordingDownload = ::downloadRecording,
+                    )
+                }
             }
         }
         if (

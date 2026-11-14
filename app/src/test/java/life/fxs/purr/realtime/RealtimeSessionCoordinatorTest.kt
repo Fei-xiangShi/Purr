@@ -67,10 +67,11 @@ class RealtimeSessionCoordinatorTest {
         coordinator.start()
         coordinator.start()
         runCurrent()
-        verify(exactly = 1) { stopRealtime.invoke() }
+        verify(exactly = 0) { stopRealtime.invoke() }
 
         auth.value = session()
         runCurrent()
+        verify(exactly = 0) { stopRealtime.invoke() }
         verify(exactly = 1) { startRealtime.invoke() }
         coVerify(exactly = 1) { refreshActiveCall.invoke() }
 
@@ -80,7 +81,7 @@ class RealtimeSessionCoordinatorTest {
 
         auth.value = null
         runCurrent()
-        verify(exactly = 3) { stopRealtime.invoke() }
+        verify(exactly = 1) { stopRealtime.invoke() }
         advanceTimeBy(20_000L)
         runCurrent()
         coVerify(exactly = 2) { refreshActiveCall.invoke() }
@@ -99,12 +100,12 @@ class RealtimeSessionCoordinatorTest {
         advanceTimeBy(grace - 1)
         runCurrent()
         coVerify(exactly = 1) { refreshActiveCall.invoke() }
-        verify(exactly = 1) { stopRealtime.invoke() }
+        verify(exactly = 0) { stopRealtime.invoke() }
         verify(exactly = 1) { startRealtime.invoke() }
 
         advanceTimeBy(1)
         runCurrent()
-        verify(exactly = 2) { stopRealtime.invoke() }
+        verify(exactly = 1) { stopRealtime.invoke() }
     }
 
     @Test
@@ -118,20 +119,20 @@ class RealtimeSessionCoordinatorTest {
         runCurrent()
         advanceTimeBy(grace * 2)
         runCurrent()
-        verify(exactly = 1) { stopRealtime.invoke() }
+        verify(exactly = 0) { stopRealtime.invoke() }
 
         realtime.value = RealtimeState(incomingCallCandidate = mockk<IncomingCall>())
         call.value = null
         runCurrent()
         advanceTimeBy(grace * 2)
         runCurrent()
-        verify(exactly = 1) { stopRealtime.invoke() }
+        verify(exactly = 0) { stopRealtime.invoke() }
 
         realtime.value = RealtimeState()
         runCurrent()
         advanceTimeBy(grace)
         runCurrent()
-        verify(exactly = 2) { stopRealtime.invoke() }
+        verify(exactly = 1) { stopRealtime.invoke() }
     }
 
     @Test
@@ -144,16 +145,50 @@ class RealtimeSessionCoordinatorTest {
         runCurrent()
         advanceTimeBy(grace)
         runCurrent()
-        verify(exactly = 2) { stopRealtime.invoke() }
+        verify(exactly = 1) { stopRealtime.invoke() }
 
         startRealtime.invoke()
         runCurrent()
         advanceTimeBy(grace - 1)
         runCurrent()
-        verify(exactly = 2) { stopRealtime.invoke() }
+        verify(exactly = 1) { stopRealtime.invoke() }
         advanceTimeBy(1)
         runCurrent()
-        verify(exactly = 3) { stopRealtime.invoke() }
+        verify(exactly = 2) { stopRealtime.invoke() }
+    }
+
+    @Test
+    fun `restored session does not stop a socket the wake worker already started`() = runTest {
+        val coordinator = coordinator()
+        foreground.value = false
+        coordinator.start()
+        runCurrent()
+
+        // Cold start by FCM: the worker sees the restored session first and starts realtime.
+        running.value = true
+        auth.value = session()
+        runCurrent()
+        verify(exactly = 0) { stopRealtime.invoke() }
+
+        realtime.value = RealtimeState(incomingCallCandidate = mockk<IncomingCall>())
+        runCurrent()
+        advanceTimeBy(grace * 2)
+        runCurrent()
+        verify(exactly = 0) { stopRealtime.invoke() }
+    }
+
+    @Test
+    fun `switching accounts stops the previous realtime session`() = runTest {
+        val coordinator = coordinator()
+        auth.value = session()
+        coordinator.start()
+        runCurrent()
+
+        auth.value = session().copy(self = SelfProfile(userId = "user-b", displayName = "User B"))
+        runCurrent()
+
+        verify(exactly = 1) { stopRealtime.invoke() }
+        verify(exactly = 2) { startRealtime.invoke() }
     }
 
     @Test

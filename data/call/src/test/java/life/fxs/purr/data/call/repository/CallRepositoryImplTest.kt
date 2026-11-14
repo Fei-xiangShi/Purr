@@ -1808,6 +1808,140 @@ class CallRepositoryImplTest {
         )
     }
 
+    @Test
+    fun `hang-up during outgoing creation ends the created invitation and frees the slot`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        val createStarted = CompletableDeferred<Unit>()
+        var createCalls = 0
+        coEvery { api.createSession(any()) } coAnswers {
+            if (++createCalls == 1) {
+                createStarted.complete(Unit)
+                // The server has already created the call and is ringing the peer.
+                kotlinx.coroutines.delay(500L)
+            }
+            sessionResponse(createdByRequest = true)
+        }
+        stubWaitingStatus()
+        val repository = repository()
+        val request = CallPreparationRequest.NewOutgoing(pairId = "pair-1", recordingConsent = true)
+
+        val caller = async { repository.prepareCall(request) }
+        runCurrent()
+        createStarted.await()
+        repository.cancelCallPreparation()
+        advanceUntilIdle()
+
+        // The caller was not cancelled, so it must receive a result rather than a cancellation.
+        assertThat(caller.isCancelled).isFalse()
+        assertThat(caller.await()).isInstanceOf(AppResult.Failure::class.java)
+        // The in-flight request was not abandoned: its call id was used to stop the ringing.
+        coVerify(exactly = 1) { api.endCall("call-1") }
+        assertThat(repository.observeCallSession().first()).isNull()
+
+        val next = repository.prepareCall(request)
+        assertThat(next).isInstanceOf(AppResult.Success::class.java)
+    }
+
+    @Test
+    fun `redial waits for the cancelled preparation to roll back`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        val order = mutableListOf<String>()
+        var createCalls = 0
+        coEvery { api.createSession(any()) } coAnswers {
+            val attempt = ++createCalls
+            order += "create-$attempt"
+            if (attempt == 1) kotlinx.coroutines.delay(500L)
+            sessionResponse(createdByRequest = true)
+        }
+        coEvery { api.endCall("call-1") } coAnswers { order += "end" }
+        stubWaitingStatus()
+        val repository = repository()
+        val request = CallPreparationRequest.NewOutgoing(pairId = "pair-1", recordingConsent = true)
+
+        val first = async { repository.prepareCall(request) }
+        runCurrent()
+        repository.cancelCallPreparation()
+        val second = async { repository.prepareCall(request) }
+        advanceUntilIdle()
+
+        assertThat(first.await()).isInstanceOf(AppResult.Failure::class.java)
+        assertThat(second.await()).isInstanceOf(AppResult.Success::class.java)
+        assertThat(order).containsExactly("create-1", "end", "create-2").inOrder()
+    }
+
+    @Test
+    fun `outgoing creation that never answers fails as a network error`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        coEvery { api.createSession(any()) } coAnswers { awaitCancellation() }
+        val repository = repository()
+
+        val result = repository.prepareCall(
+            CallPreparationRequest.NewOutgoing(pairId = "pair-1", recordingConsent = true),
+        )
+
+        assertThat((result as AppResult.Failure).error)
+            .isInstanceOf(life.fxs.purr.core.common.AppError.Network::class.java)
+        assertThat(repository.observeCallSession().first()).isNull()
+    }
+
+    @Test
+    fun `server end is abandoned after a permanent rejection`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        coEvery { api.endCall("call-gone") } throws httpError(404)
+        val repository = repository()
+
+        repository.disconnectCall("call-gone")
+        advanceTimeBy(10 * 60_000L)
+        runCurrent()
+
+        coVerify(exactly = 1) { api.endCall("call-gone") }
+    }
+
+    @Test
+    fun `server end survives an unauthorized answer caused by a failed token refresh`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        var attempts = 0
+        coEvery { api.endCall("call-401") } coAnswers {
+            if (++attempts < 3) throw httpError(401)
+        }
+        val repository = repository()
+
+        repository.disconnectCall("call-401")
+        advanceTimeBy(60_000L)
+        runCurrent()
+
+        coVerify(exactly = 3) { api.endCall("call-401") }
+    }
+
+    @Test
+    fun `server end gives up when the session stays unauthorized`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        coEvery { api.endCall("call-out") } throws httpError(401)
+        val repository = repository()
+
+        repository.disconnectCall("call-out")
+        advanceTimeBy(30 * 60_000L)
+        runCurrent()
+
+        coVerify(exactly = 4) { api.endCall("call-out") }
+    }
+
+    @Test
+    fun `server end keeps retrying transient failures`() = runTest(dispatcher) {
+        configureIdleRuntime()
+        var attempts = 0
+        coEvery { api.endCall("call-flaky") } coAnswers {
+            if (++attempts < 3) throw IOException("offline")
+        }
+        val repository = repository()
+
+        repository.disconnectCall("call-flaky")
+        advanceTimeBy(60_000L)
+        runCurrent()
+
+        coVerify(exactly = 3) { api.endCall("call-flaky") }
+    }
+
     private fun interruptionRequest(
         sequence: Long,
         operationId: String = "system-call-operation",
@@ -1816,6 +1950,16 @@ class CallRepositoryImplTest {
         operationId = operationId,
         telecomSequence = sequence,
     )
+
+    private fun stubWaitingStatus() {
+        coEvery { callStatusRemoteDataSource.getStatus("call-1") } returns CallStatusDto(
+            callId = "call-1",
+            pairId = "pair-1",
+            state = "waiting",
+            recordingStatus = "idle",
+        )
+        every { callStatusRemoteDataSource.observeStatus("call-1") } returns emptyFlow()
+    }
 
     private fun configureIdleRuntime() {
         every { audioRouteController.activeRoute } returns MutableStateFlow(AudioRoute.Speaker)

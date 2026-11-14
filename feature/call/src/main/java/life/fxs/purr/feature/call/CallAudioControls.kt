@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 internal fun MicrophoneLevelButton(
     label: String,
     muted: Boolean,
-    level: Float,
+    level: () -> Float,
     onClick: () -> Unit,
     enabled: Boolean,
 ) {
@@ -70,13 +70,13 @@ internal fun MicrophoneLevelButton(
 
 @Composable
 private fun MicrophoneLevelIcon(
-    level: Float,
+    level: () -> Float,
     contentDescription: String,
     baseColor: Color,
 ) {
     // The source is sampled at the audio display cadence; Compose interpolates it on
     // the frame clock so the icon does not jump between sparse samples.
-    val normalizedLevel = animateAudioLevel(level)
+    val normalizedLevel = animateAudioLevel(level())
     val microphonePainter = rememberVectorPainter(Icons.Rounded.Mic)
     Canvas(
         modifier = Modifier

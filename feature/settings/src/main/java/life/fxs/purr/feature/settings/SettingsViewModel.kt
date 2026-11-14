@@ -46,10 +46,17 @@ class SettingsViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             sessionState.collect { session ->
-                _state.value = _state.value.copy(
-                    self = session?.self,
-                    displayName = session?.self?.displayName.orEmpty(),
-                )
+                updateState {
+                    // The session re-emits for unrelated reasons (avatar upload, token
+                    // refresh). Keep text the user is typing unless the saved name changed.
+                    val savedName = session?.self?.displayName.orEmpty()
+                    val hasUnsavedEdit = displayName != self?.displayName.orEmpty()
+                    val savedNameChanged = savedName != self?.displayName.orEmpty()
+                    copy(
+                        self = session?.self,
+                        displayName = if (hasUnsavedEdit && !savedNameChanged) displayName else savedName,
+                    )
+                }
             }
         }
         viewModelScope.launch {

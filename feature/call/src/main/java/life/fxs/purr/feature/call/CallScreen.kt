@@ -31,13 +31,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -68,8 +71,12 @@ fun CallScreenRoute(
     viewModel: CallViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val localAudioLevel by viewModel.localAudioLevel.collectAsStateWithLifecycle()
-    val remoteAudioLevel by viewModel.remoteAudioLevel.collectAsStateWithLifecycle()
+    val localAudioLevelState = viewModel.localAudioLevel.collectAsStateWithLifecycle()
+    val remoteAudioLevelState = viewModel.remoteAudioLevel.collectAsStateWithLifecycle()
+    val showLocalAudioActivity = !state.screenState.isTerminalPresentation() &&
+        state.session?.canShowLocalAudioActivity == true
+    val showRemoteAudioActivity = !state.screenState.isTerminalPresentation() &&
+        state.session?.canShowRemoteAudioActivity == true
     val context = androidx.compose.ui.platform.LocalContext.current
     val callDurationSeconds = rememberCallDurationSeconds(
         timing = state.session?.timing ?: CallTiming(),
@@ -112,7 +119,11 @@ fun CallScreenRoute(
         )
     }
 
-    LaunchedEffect(request, partnerName) {
+    // Only the call identity restarts this effect: a display name that arrives or changes
+    // while the screen is open must not start the call again.
+    val currentPartnerName by rememberUpdatedState(partnerName)
+    LaunchedEffect(request) {
+        val partnerName = currentPartnerName
         when (request) {
             is CallPreparationRequest.NewOutgoing -> viewModel.onIntent(
                 CallIntent.StartNewOutgoingCall(
@@ -163,10 +174,14 @@ fun CallScreenRoute(
     CallNavHost(
         state = state,
         callDurationSeconds = callDurationSeconds,
-        localAudioLevel = localAudioLevel,
-        remoteAudioLevel = remoteAudioLevel.takeIf {
-            !state.screenState.isTerminalPresentation() && state.session?.canShowRemoteAudioActivity == true
-        } ?: 0f,
+        // Levels are passed as providers and read in the leaf that draws them, so audio
+        // samples do not recompose the whole call surface (including the video panel).
+        localAudioLevel = {
+            if (showLocalAudioActivity) localAudioLevelState.value else 0f
+        },
+        remoteAudioLevel = {
+            if (showRemoteAudioActivity) remoteAudioLevelState.value else 0f
+        },
         partnerName = partnerName,
         partnerAvatarUrl = partnerAvatarUrl,
         partnerAvatarModifier = partnerAvatarModifier,
@@ -191,10 +206,10 @@ fun CallScreenRoute(
 fun CallScreen(
     state: CallState,
     callDurationSeconds: Long,
-    localAudioLevel: Float,
+    localAudioLevel: () -> Float,
     partnerName: String = "对方",
     partnerAvatarUrl: String? = null,
-    remoteAudioLevel: Float = 0f,
+    remoteAudioLevel: () -> Float = { 0f },
     partnerAvatarModifier: Modifier = Modifier,
     onMuteToggle: () -> Unit,
     onRouteSelect: (AudioRoute) -> Unit,
@@ -243,21 +258,11 @@ fun CallScreen(
     LaunchedEffect(state.screenState) {
         if (state.screenState.isTerminalPresentation()) toolsVisible = false
     }
+    val haptics = LocalHapticFeedback.current
     val canManageActiveCall = !state.isLoading &&
         (state.screenState == CallScreenState.Waiting || state.screenState == CallScreenState.Active)
     val microphoneMuted = state.localAudioState.isEffectivelyMuted
-    val canEndCall = state.screenState in setOf(
-        CallScreenState.Dialing,
-        CallScreenState.Connecting,
-        CallScreenState.Waiting,
-        CallScreenState.Active,
-        CallScreenState.SystemCallSuspended,
-        CallScreenState.ResumingAfterSystemCall,
-        CallScreenState.RemoteSystemCallSuspended,
-        CallScreenState.RemoteResumingAfterSystemCall,
-        CallScreenState.Reconnecting,
-        CallScreenState.Failed,
-    )
+    val canEndCall = state.screenState in END_CALL_ENABLED_STATES
     val detail = when {
         state.screenState == CallScreenState.Failed ->
             state.failureMessage ?: "通话连接失败，请稍后重试"
@@ -290,7 +295,9 @@ fun CallScreen(
         avatarModifier = partnerAvatarModifier,
         remoteAudioLevel = remoteAudioLevel,
         bottomContent = {
-            if (!state.screenState.isTerminalPresentation()) {
+            // The in-app player is the primary way to watch; the browser link for
+            // other devices stays in the call tools sheet while it is shown.
+            if (!state.screenState.isTerminalPresentation() && !state.screenShare.shouldShowRemotePanel) {
                 BrowserWatchLinkCard(state.screenShare)
             }
             LocalScreenShareStatus(state.screenShare)
@@ -302,10 +309,11 @@ fun CallScreen(
                 MicrophoneLevelButton(
                     label = if (microphoneMuted) "取消静音" else "静音",
                     muted = microphoneMuted,
-                    level = localAudioLevel.takeIf {
-                        !state.screenState.isTerminalPresentation() && state.session?.canShowLocalAudioActivity == true
-                    } ?: 0f,
-                    onClick = onMuteToggle,
+                    level = localAudioLevel,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMuteToggle()
+                    },
                     enabled = canManageActiveCall && state.localAudioState.canToggleMute,
                 )
                 AudioRoutePicker(
@@ -319,7 +327,13 @@ fun CallScreen(
                     onClick = { toolsVisible = true },
                     enabled = state.session != null && !state.screenState.isTerminalPresentation(),
                 )
-                EndCallButton(onClick = onEndCall, enabled = canEndCall)
+                EndCallButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onEndCall()
+                    },
+                    enabled = canEndCall,
+                )
             }
         },
         centerContent = if (state.screenShare.shouldShowRemotePanel) {
@@ -331,7 +345,7 @@ fun CallScreen(
                         onFullscreen = { fullscreen = true; recordInteraction() },
                         createRenderer = createRemoteScreenRenderer,
                         releaseRenderer = releaseRemoteScreenRenderer,
-                onRetry = onRetryRemoteScreenShare,
+                        onRetry = onRetryRemoteScreenShare,
                     )
                 } else {
                     Spacer(Modifier.fillMaxSize())
@@ -501,3 +515,16 @@ private fun Context.openAppSettings() {
 }
 
 private const val CALL_DURATION_TICK_INTERVAL_MILLIS = 250L
+
+private val END_CALL_ENABLED_STATES = setOf(
+    CallScreenState.Dialing,
+    CallScreenState.Connecting,
+    CallScreenState.Waiting,
+    CallScreenState.Active,
+    CallScreenState.SystemCallSuspended,
+    CallScreenState.ResumingAfterSystemCall,
+    CallScreenState.RemoteSystemCallSuspended,
+    CallScreenState.RemoteResumingAfterSystemCall,
+    CallScreenState.Reconnecting,
+    CallScreenState.Failed,
+)

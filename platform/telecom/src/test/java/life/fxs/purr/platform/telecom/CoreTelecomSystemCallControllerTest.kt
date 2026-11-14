@@ -156,6 +156,20 @@ class CoreTelecomSystemCallControllerTest {
     }
 
     @Test
+    fun `new call keeps a connected Bluetooth headset instead of forcing the earpiece`() = runTest {
+        val harness = harness(initialRoute = AudioRoute.Speaker, bluetoothAvailable = true)
+        harness.controller.startCall(descriptor(CallDirection.Outgoing))
+        runCurrent()
+
+        harness.controlScope.emitAvailableEndpoints()
+        runCurrent()
+
+        assertThat(harness.controlScope.requestedEndpoints).isEmpty()
+        assertThat(harness.controller.availableRoutes.value).contains(AudioRoute.Bluetooth)
+        harness.controller.disconnectCall("call-1")
+    }
+
+    @Test
     fun `selecting the current route avoids a redundant endpoint request`() = runTest {
         val harness = harness()
         harness.controller.startCall(descriptor(CallDirection.Outgoing))
@@ -324,8 +338,9 @@ class CoreTelecomSystemCallControllerTest {
         initialRoute: AudioRoute = AudioRoute.Earpiece,
         behavior: FakeTelecomCallGateway.Behavior = FakeTelecomCallGateway.Behavior.HoldOpen,
         interruptionHandler: RecordingInterruptionHandler = RecordingInterruptionHandler(),
+        bluetoothAvailable: Boolean = false,
     ): Harness {
-        val controlScope = FakeCallControlScope(backgroundScope.coroutineContext, initialRoute)
+        val controlScope = FakeCallControlScope(backgroundScope.coroutineContext, initialRoute, bluetoothAvailable)
         val gateway = FakeTelecomCallGateway(controlScope, behavior)
         val interruptionDispatcher = SystemCallInterruptionDispatcher().apply {
             register(interruptionHandler)
@@ -437,14 +452,21 @@ private class FakeTelecomCallGateway(
 private class FakeCallControlScope(
     override val coroutineContext: CoroutineContext,
     initialRoute: AudioRoute,
+    bluetoothAvailable: Boolean = false,
 ) : CallControlScope {
     val earpieceEndpoint = endpoint("Earpiece", CallEndpointCompat.TYPE_EARPIECE)
     val speakerEndpoint = endpoint("Speaker", CallEndpointCompat.TYPE_SPEAKER)
+    val bluetoothEndpoint = endpoint("Headset", CallEndpointCompat.TYPE_BLUETOOTH)
+    private val allEndpoints = listOfNotNull(
+        earpieceEndpoint,
+        speakerEndpoint,
+        bluetoothEndpoint.takeIf { bluetoothAvailable },
+    )
     private val currentEndpoint = MutableSharedFlow<CallEndpointCompat>(replay = 1).apply {
         tryEmit(if (initialRoute == AudioRoute.Speaker) speakerEndpoint else earpieceEndpoint)
     }
     private val endpoints = MutableSharedFlow<List<CallEndpointCompat>>(replay = 1).apply {
-        tryEmit(listOf(earpieceEndpoint, speakerEndpoint))
+        tryEmit(allEndpoints)
     }
 
     override fun getCallId(): ParcelUuid = mockk()
@@ -482,7 +504,7 @@ private class FakeCallControlScope(
     }
 
     fun emitAvailableEndpoints() {
-        endpoints.tryEmit(listOf(earpieceEndpoint, speakerEndpoint))
+        endpoints.tryEmit(allEndpoints)
     }
 
     fun emitCurrentEndpoint(route: AudioRoute) {

@@ -49,7 +49,7 @@ fun PurrStatusChip(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                detail?.let {
+                detail?.takeIf(String::isNotBlank)?.let {
                     Text(
                         text = it,
                         style = MaterialTheme.typography.bodyMedium,

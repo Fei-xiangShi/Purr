@@ -193,6 +193,18 @@ class CallRepositoryImpl @Inject internal constructor(
     }.distinctUntilChanged()
 
     override suspend fun prepareCall(request: CallPreparationRequest): AppResult<CallSession> {
+        while (true) {
+            // A cancelled preparation keeps its slot until its rollback (ending the call it may
+            // have created on the server) is finished. A new attempt waits for that instead of
+            // being rejected or handed the cancelled result.
+            val cancelled = operationMutex.withLock {
+                val inFlight = prepareOperation?.takeIf { it.deferred.isCancelled } ?: return@withLock null
+                // Cancelled before it started: it will never clear the slot itself.
+                if (inFlight.deferred.isCompleted) prepareOperation = null
+                inFlight.deferred
+            } ?: break
+            cancelled.join()
+        }
         var immediateResult: AppResult<CallSession>? = null
         val operation = operationMutex.withLock {
             val inFlight = prepareOperation
@@ -219,7 +231,21 @@ class CallRepositoryImpl @Inject internal constructor(
         immediateResult?.let { return it }
         val activeOperation = requireNotNull(operation)
         activeOperation.start()
-        return activeOperation.await()
+        return try {
+            activeOperation.await()
+        } catch (cancellation: CancellationException) {
+            // Only a cancelled caller may observe cancellation. When the preparation itself was
+            // cancelled (leaving the screen, hang-up during preparation) the caller is still
+            // alive and must get a result instead of being silently killed.
+            currentCoroutineContext().ensureActive()
+            // A lazy operation cancelled before it started never runs its own cleanup.
+            withContext(NonCancellable) {
+                operationMutex.withLock {
+                    if (prepareOperation?.deferred === activeOperation) prepareOperation = null
+                }
+            }
+            AppResult.Failure(AppError.Validation("Call preparation was cancelled"))
+        }
     }
 
     override suspend fun cancelCallPreparation() {
@@ -249,23 +275,31 @@ class CallRepositoryImpl @Inject internal constructor(
             startCallStatusSync(created.session.callId)
             AppResult.Success(created.session)
         } catch (throwable: Throwable) {
-            prepared?.let { committed ->
-                sessionPreparationCoordinator.compensate(committed)
-                operationMutex.withLock {
-                    if (sessionState.value?.callId == committed.session.callId) {
-                        mediaConnection = null
-                        mediaGeneration = null
-                        currentLifecycleGeneration = null
-                        callStatusSynchronizer.stop()
-                        sessionState.emit(null)
+            // This path usually runs in an already cancelled coroutine, where a contended
+            // mutex would throw instead of locking and skip the rollback.
+            withContext(NonCancellable) {
+                prepared?.let { committed ->
+                    sessionPreparationCoordinator.compensate(committed)
+                    operationMutex.withLock {
+                        if (sessionState.value?.callId == committed.session.callId) {
+                            mediaConnection = null
+                            mediaGeneration = null
+                            currentLifecycleGeneration = null
+                            callStatusSynchronizer.stop()
+                            sessionState.emit(null)
+                        }
                     }
                 }
             }
             if (throwable is CancellationException) throw throwable
             AppResult.Failure(throwable.asAppError())
         } finally {
-            operationMutex.withLock {
-                if (prepareOperation?.id == id) prepareOperation = null
+            // Must not be skipped by cancellation: a leaked slot rejects every later call
+            // with "A different call is being prepared" until the process restarts.
+            withContext(NonCancellable) {
+                operationMutex.withLock {
+                    if (prepareOperation?.id == id) prepareOperation = null
+                }
             }
         }
     }
@@ -1432,6 +1466,7 @@ class CallRepositoryImpl @Inject internal constructor(
             if (existing != null && existing.isActive) return@withLock
             serverEndJobs[callId] = repositoryScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 var backoffMillis = SERVER_END_INITIAL_BACKOFF_MILLIS
+                var unauthorizedAttempts = 0
                 var completed = false
                 try {
                     while (true) {
@@ -1444,6 +1479,20 @@ class CallRepositoryImpl @Inject internal constructor(
                             break
                         } catch (throwable: Throwable) {
                             if (throwable is CancellationException) throw throwable
+                            // A 401 also surfaces when the token refresh itself failed on a bad
+                            // network, so it gets a few more attempts before it counts as signed out.
+                            val permanent = if (throwable.httpStatusCode() == 401) {
+                                ++unauthorizedAttempts >= SERVER_END_MAX_UNAUTHORIZED_ATTEMPTS
+                            } else {
+                                throwable.isPermanentServerEndFailure()
+                            }
+                            if (permanent) {
+                                // The server will never accept this request (signed out, not a
+                                // participant, unknown call). Its own reconciliation ends the
+                                // call; retrying forever only burns battery and data.
+                                logStage(callId, generation, "server.end", "abandoned", startedAt, throwable)
+                                break
+                            }
                             logStage(callId, generation, "server.end", "retry", startedAt, throwable)
                             delay(backoffMillis)
                             backoffMillis = (backoffMillis * 2)
@@ -1460,6 +1509,12 @@ class CallRepositoryImpl @Inject internal constructor(
                 }
             }
         }
+    }
+
+    /** 4xx other than timeout/throttling cannot succeed on retry. */
+    private fun Throwable.isPermanentServerEndFailure(): Boolean {
+        val status = httpStatusCode() ?: return false
+        return status in 400..499 && status != 408 && status != 429
     }
 
     private suspend fun finalizeDisconnectSession(
@@ -1624,6 +1679,7 @@ class CallRepositoryImpl @Inject internal constructor(
         const val CALL_TERMINATION_TIMEOUT_MILLIS = 5_000L
         const val SERVER_END_INITIAL_BACKOFF_MILLIS = 1_000L
         const val SERVER_END_MAX_BACKOFF_MILLIS = 60_000L
+        const val SERVER_END_MAX_UNAUTHORIZED_ATTEMPTS = 4
         const val SYSTEM_SUSPEND_ENFORCEMENT_INTERVAL_MILLIS = 1_000L
         const val SYSTEM_RESUME_RETRY_INTERVAL_MILLIS = 1_000L
         const val SYSTEM_RESUME_RETRY_COUNT = 20

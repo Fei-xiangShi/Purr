@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -47,6 +49,7 @@ class HomeViewModel @Inject constructor(
     private val batteryPromptStore: BatteryPromptStore,
 ) : ViewModel() {
     private var navigating = false
+    private var refreshJob: Job? = null
     private val _effects = MutableSharedFlow<HomeEffect>()
     val effects = _effects.asSharedFlow()
 
@@ -83,9 +86,7 @@ class HomeViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            refresh()
-        }
+        requestRefresh()
         viewModelScope.launch {
             combine(
                 authSessionState,
@@ -102,7 +103,7 @@ class HomeViewModel @Inject constructor(
                     realtime.activeCall == null &&
                     callLifecycle.resumableSession == null &&
                     !callLifecycle.isTerminationInProgress && realtime.incomingCallCandidate == null
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { it.copy(
                     self = session?.self,
                     pairId = bond?.pairId,
                     activeCallTarget = if (callLifecycle.isTerminationInProgress) null else
@@ -114,8 +115,8 @@ class HomeViewModel @Inject constructor(
                     ),
                     partnerPresenceOnline = realtimePartnerOnline,
                     isCallable = isCallable,
-                    isLoading = false,
-                )
+                    hasLoadedStatus = true,
+                ) }
             }
         }
         viewModelScope.launch {
@@ -131,11 +132,7 @@ class HomeViewModel @Inject constructor(
 
     fun onIntent(intent: HomeIntent) {
         when (intent) {
-            HomeIntent.RefreshStatus -> {
-                viewModelScope.launch {
-                    refresh()
-                }
-            }
+            HomeIntent.RefreshStatus -> requestRefresh()
 
             is HomeIntent.CheckBatteryPrompt -> {
                 if (!intent.ignoringBatteryOptimizations && !batteryPromptStore.isPrompted()) {
@@ -151,6 +148,7 @@ class HomeViewModel @Inject constructor(
             HomeIntent.StartCall -> {
                 if (navigating) return
                 navigating = true
+                _uiState.update { it.copy(isStartingCall = true) }
                 viewModelScope.launch {
                     try {
                         if (callLifecycleState.value.resumableSession == null &&
@@ -181,6 +179,7 @@ class HomeViewModel @Inject constructor(
                         }
                     } finally {
                         navigating = false
+                        _uiState.update { it.copy(isStartingCall = false) }
                     }
                 }
             }
@@ -188,23 +187,32 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /**
+     * The screen asks for a refresh on creation and again on every resume. Coalesce them so
+     * an offline launch reports one error instead of one per overlapping request.
+     */
+    private fun requestRefresh() {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch { refresh() }
+    }
+
     private suspend fun refresh(showError: Boolean = true) {
         if (showError) {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+            _uiState.update { it.copy(isLoading = true) }
         }
-        startRealtimeUpdatesUseCase()
-        val roomResult = refreshActiveCallUseCase()
-        if (roomResult is AppResult.Failure && showError) {
-            _effects.emit(HomeEffect.ShowError(roomResult.error.toUserMessage()))
-        }
-        when (val result = refreshPairBondUseCase()) {
-            is AppResult.Success -> Unit
-            is AppResult.Failure -> if (showError) {
-                _effects.emit(HomeEffect.ShowError(result.error.toUserMessage()))
+        try {
+            startRealtimeUpdatesUseCase()
+            val roomFailure = refreshActiveCallUseCase() as? AppResult.Failure
+            val bondFailure = refreshPairBondUseCase() as? AppResult.Failure
+            // Both requests usually fail for the same reason; report it once.
+            val failure = roomFailure ?: bondFailure
+            if (failure != null && showError) {
+                _effects.emit(HomeEffect.ShowError(failure.error.toUserMessage()))
             }
-        }
-        if (showError) {
-            _uiState.value = _uiState.value.copy(isLoading = false)
+        } finally {
+            if (showError) {
+                _uiState.update { it.copy(isLoading = false) }
+            }
         }
     }
 

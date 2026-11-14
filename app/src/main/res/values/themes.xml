@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches PurrTheme's background so the window shown before the first Compose frame
+         (and the Android 12+ splash screen) is not a grey flash. Keep in sync with
+         PurrDarkColorScheme.background in core/designsystem. -->
+    <color name="purr_window_background">#FF140F1B</color>
+
+    <style name="Theme.Purr" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/purr_window_background</item>
+        <item name="android:colorBackground">@color/purr_window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

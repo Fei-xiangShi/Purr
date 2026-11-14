@@ -1,5 +1,8 @@
 package life.fxs.purr.feature.incomingcall
 
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import android.annotation.SuppressLint
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
@@ -156,7 +159,7 @@ internal fun IncomingCallPrompt(
                 enabled = enabled,
                 onClick = onDecline,
             ) {
-                Icon(Icons.Rounded.CallEnd, contentDescription = null, modifier = Modifier.size(34.dp))
+                Icon(Icons.Rounded.CallEnd, contentDescription = "拒绝来电", modifier = Modifier.size(34.dp))
             }
             IncomingCallAction(
                 label = "接听",
@@ -164,7 +167,7 @@ internal fun IncomingCallPrompt(
                 enabled = enabled,
                 onClick = onAccept,
             ) {
-                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(34.dp))
+                Icon(Icons.Rounded.Call, contentDescription = "接听来电", modifier = Modifier.size(34.dp))
             }
         }
     }
@@ -182,8 +185,12 @@ private fun IncomingCallAction(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        val haptics = LocalHapticFeedback.current
         FilledIconButton(
-            onClick = onClick,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            },
             enabled = enabled,
             modifier = Modifier.size(76.dp),
             colors = IconButtonDefaults.filledIconButtonColors(
@@ -195,6 +202,8 @@ private fun IncomingCallAction(
         ) { icon() }
         Text(
             text = label,
+            // The button already announces the action; the caption is visual only.
+            modifier = Modifier.clearAndSetSemantics {},
             style = MaterialTheme.typography.labelLarge,
             color = Color.White.copy(alpha = if (enabled) 0.9f else 0.5f),
             textAlign = TextAlign.Center,

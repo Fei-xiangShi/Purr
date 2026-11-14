@@ -306,7 +306,14 @@ class CoreTelecomSystemCallController @Inject internal constructor(
     private suspend fun applyDefaultRoute(session: ActiveSession) {
         session.routeRequestMutex.withLock {
             if (session.defaultRouteApplied) return@withLock
-            val endpoint = session.endpointsByRoute[AudioRoute.Earpiece] ?: return@withLock
+            val endpoints = session.endpointsByRoute
+            if (AudioRoute.Bluetooth in endpoints || AudioRoute.WiredHeadset in endpoints) {
+                // Telecom already prefers a connected headset; forcing the earpiece would pull
+                // the call away from the device the user is wearing.
+                session.defaultRouteApplied = true
+                return@withLock
+            }
+            val endpoint = endpoints[AudioRoute.Earpiece] ?: return@withLock
             requestEndpointIfNeeded(session, AudioRoute.Earpiece, endpoint, "select default endpoint")
             session.defaultRouteApplied = true
         }

@@ -11,6 +11,7 @@ import life.fxs.purr.domain.call.model.LocalScreenShareState
 import life.fxs.purr.domain.call.model.RecordingState
 import life.fxs.purr.domain.call.model.ScreenSharePublishing
 import life.fxs.purr.domain.call.model.ScreenShareSession
+import life.fxs.purr.domain.call.model.ScreenShareSource
 
 enum class CallScreenState {
     Idle,
@@ -69,6 +70,14 @@ enum class RemoteScreenShareUiState {
     Failed,
     Stopped,
 }
+
+/**
+ * Every participant except the publishing device watches the share in the app over WHEP.
+ * An OBS share is published from another machine, so its owner watches too; a mobile
+ * owner is the publisher and would only see its own capture echoed back.
+ */
+internal fun ScreenShareSession.isWatchableInApp(isOwnedByCurrentUser: Boolean): Boolean =
+    !isOwnedByCurrentUser || source == ScreenShareSource.Obs
 
 data class CallScreenShareState(
     val session: ScreenShareSession? = null,

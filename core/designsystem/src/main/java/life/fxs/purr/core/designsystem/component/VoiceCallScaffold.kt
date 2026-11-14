@@ -8,6 +8,13 @@ import android.renderscript.Allocation
 import android.renderscript.Element
 import android.renderscript.RenderScript
 import android.renderscript.ScriptIntrinsicBlur
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -33,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -43,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -60,7 +69,7 @@ fun VoiceCallScaffold(
     status: String,
     detail: String = "",
     avatarModifier: Modifier = Modifier,
-    remoteAudioLevel: Float = 0f,
+    remoteAudioLevel: () -> Float = { 0f },
     modifier: Modifier = Modifier,
     centerContent: (@Composable ColumnScope.() -> Unit)? = null,
     chromeVisible: Boolean = true,
@@ -75,12 +84,28 @@ fun VoiceCallScaffold(
                 .padding(horizontal = 24.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (chromeVisible) Text(
-                text = status,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White.copy(alpha = 0.78f),
-                textAlign = TextAlign.Center,
-            )
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(chromeAnimationSpec()) + expandVertically(chromeAnimationSpec()),
+                exit = fadeOut(chromeAnimationSpec()) + shrinkVertically(chromeAnimationSpec()),
+            ) {
+                // Call phases (dialing, connecting, connected, reconnecting) cross-fade
+                // instead of snapping, so a state change reads as one continuous call.
+                AnimatedContent(
+                    targetState = status,
+                    transitionSpec = { fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) },
+                    contentAlignment = Alignment.Center,
+                    label = "call-status",
+                ) { currentStatus ->
+                    Text(
+                        text = currentStatus,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.78f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
             if (centerContent != null) {
                 Column(
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -104,6 +129,7 @@ fun VoiceCallScaffold(
                     color = Color.White,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (chromeVisible && detail.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
@@ -116,12 +142,18 @@ fun VoiceCallScaffold(
                 }
                 Spacer(Modifier.weight(1f))
             }
-            if (chromeVisible) Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                content = bottomContent,
-            )
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(chromeAnimationSpec()) + expandVertically(chromeAnimationSpec()),
+                exit = fadeOut(chromeAnimationSpec()) + shrinkVertically(chromeAnimationSpec()),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = bottomContent,
+                )
+            }
         }
     }
 }
@@ -131,12 +163,16 @@ private fun VoiceCallBackdrop(avatarUrl: String?) {
     val context = LocalContext.current
     Box(Modifier.fillMaxSize().background(Color(0xFF17131B))) {
         if (!avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val request = remember(context, avatarUrl) {
+                ImageRequest.Builder(context)
                     .data(avatarUrl)
                     .size(384)
                     .transformations(LegacyGaussianBlurTransformation(context.applicationContext))
-                    .build(),
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -162,6 +198,10 @@ private fun VoiceCallBackdrop(avatarUrl: String?) {
         )
     }
 }
+
+private const val CHROME_ANIMATION_MILLIS = 240
+
+private fun <T> chromeAnimationSpec() = tween<T>(durationMillis = CHROME_ANIMATION_MILLIS)
 
 /** Compose uses RenderEffect on API 31+; this cached Coil transform keeps API 29-30 equivalent. */
 private class LegacyGaussianBlurTransformation(
@@ -202,10 +242,12 @@ private class LegacyGaussianBlurTransformation(
 private fun VoiceActivityAvatar(
     avatarUrl: String?,
     contentDescription: String,
-    audioLevel: Float,
+    audioLevel: () -> Float,
     avatarModifier: Modifier,
 ) {
-    val normalizedTarget = audioLevel.coerceIn(0f, 1f)
+    // The level is read here, in the leaf, so audio samples only recompose the avatar
+    // rather than the whole call surface.
+    val normalizedTarget = audioLevel().coerceIn(0f, 1f)
     val normalizedLevel by animateFloatAsState(
         targetValue = normalizedTarget,
         animationSpec = tween(durationMillis = 48, easing = LinearEasing),

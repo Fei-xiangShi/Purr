@@ -11,6 +11,8 @@ import io.mockk.mockk
 import io.mockk.Runs
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -191,6 +193,81 @@ class CallViewModelTest {
         }
         coVerify(exactly = 0) { connectCallUseCase.invoke() }
         assertThat(viewModel.state.value.screenState).isEqualTo(CallScreenState.Dialing)
+    }
+
+    @Test
+    fun `repeated start for the call in flight does not prepare a second call`() = runTest(dispatcher) {
+        val preparation = CompletableDeferred<AppResult<CallSession>>()
+        coEvery { prepareCallSessionUseCase.invoke(any()) } coAnswers { preparation.await() }
+        val viewModel = createViewModel()
+
+        viewModel.onIntent(CallIntent.StartNewOutgoingCall(pairId = "pair-1", remoteDisplayName = "对方"))
+        runCurrent()
+        // The screen is recreated (rotation) while the request is still in flight.
+        viewModel.onIntent(CallIntent.StartNewOutgoingCall(pairId = "pair-1", remoteDisplayName = "Partner"))
+        runCurrent()
+        preparation.complete(AppResult.Success(sampleSession(
+            connectionState = CallConnectionState.Connected,
+            localAudioState = LocalAudioState.Enabled,
+            recordingState = RecordingState.NotRecording,
+        )))
+        runCurrent()
+        // And again once the call is established.
+        coEvery { prepareCallSessionUseCase.invoke(any()) } returns
+            AppResult.Failure(AppError.Validation("A call is already in progress"))
+        viewModel.onIntent(CallIntent.StartNewOutgoingCall(pairId = "pair-1", remoteDisplayName = "Partner"))
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { prepareCallSessionUseCase.invoke(any()) }
+        assertThat(viewModel.state.value.screenState).isNotEqualTo(CallScreenState.Failed)
+        assertThat(viewModel.state.value.failureMessage).isNull()
+        assertThat(viewModel.state.value.session?.callId).isEqualTo("call-1")
+    }
+
+    @Test
+    fun `recreated screen asks for microphone permission again while call is still preparing`() =
+        runTest(dispatcher) {
+            coEvery { prepareCallSessionUseCase.invoke(any()) } returns AppResult.Success(sampleSession(
+                connectionState = CallConnectionState.Preparing,
+                localAudioState = LocalAudioState.Disabled,
+                recordingState = RecordingState.NotRecording,
+            ))
+            val viewModel = createViewModel()
+            viewModel.onIntent(CallIntent.StartNewOutgoingCall(pairId = "pair-1"))
+            runCurrent()
+
+            val effects = mutableListOf<CallEffect>()
+            val collector = launch { viewModel.effects.toList(effects) }
+            runCurrent()
+            viewModel.onIntent(CallIntent.StartNewOutgoingCall(pairId = "pair-1"))
+            runCurrent()
+            collector.cancel()
+
+            assertThat(effects).containsExactly(CallEffect.RequestMicrophonePermission)
+            coVerify(exactly = 1) { prepareCallSessionUseCase.invoke(any()) }
+        }
+
+    @Test
+    fun `internal call state descriptions are not shown to the user`() = runTest(dispatcher) {
+        sessionFlow.value = sampleSession(
+            connectionState = CallConnectionState.Connected,
+            localAudioState = LocalAudioState.Enabled,
+            recordingState = RecordingState.NotRecording,
+        )
+        coEvery { toggleMuteUseCase.invoke(any()) } returns
+            AppResult.Failure(AppError.Validation("Call media is not connected"))
+        val viewModel = createViewModel()
+        viewModel.onIntent(CallIntent.OpenExistingCall("pair-1", "call-1", direction = CallDirection.Outgoing))
+        runCurrent()
+        val effects = mutableListOf<CallEffect>()
+        val collector = launch { viewModel.effects.toList(effects) }
+        runCurrent()
+
+        viewModel.onIntent(CallIntent.MuteToggle)
+        runCurrent()
+        collector.cancel()
+
+        assertThat(effects).containsExactly(CallEffect.ShowMessage("通话操作失败，请稍后重试"))
     }
 
     @Test
@@ -923,6 +1000,76 @@ class CallViewModelTest {
         }
         assertThat(viewModel.state.value.screenShare.remoteState)
             .isEqualTo(RemoteScreenShareUiState.Connecting)
+    }
+
+    @Test
+    fun `owner watches own OBS share in app`() = runTest(dispatcher) {
+        sessionFlow.value = sampleSession(
+            connectionState = CallConnectionState.Connected,
+            localAudioState = LocalAudioState.Enabled,
+            recordingState = RecordingState.Recording,
+        )
+        val viewModel = createViewModel()
+        viewModel.onIntent(
+            CallIntent.OpenExistingCall(pairId = "pair-1", callId = "call-1", direction = CallDirection.Outgoing),
+        )
+        runCurrent()
+
+        screenShareFlow.value = ScreenShareSnapshot(
+            callId = "call-1",
+            session = sampleScreenShare(source = ScreenShareSource.Obs, status = ScreenShareStatus.Authorized),
+            isOwnedByCurrentUser = true,
+        )
+        runCurrent()
+        assertThat(viewModel.state.value.screenShare.remoteState).isEqualTo(RemoteScreenShareUiState.Preparing)
+        assertThat(viewModel.state.value.screenShare.shouldShowRemotePanel).isTrue()
+        verify(exactly = 0) { whepPlaybackController.start(any()) }
+
+        screenShareFlow.value = ScreenShareSnapshot(
+            callId = "call-1",
+            session = sampleScreenShare(
+                source = ScreenShareSource.Obs,
+                status = ScreenShareStatus.Live,
+                playback = sampleMediaEndpoint("https://media.test/whep"),
+            ),
+            isOwnedByCurrentUser = true,
+        )
+        advanceUntilIdle()
+
+        verify(exactly = 1) {
+            whepPlaybackController.start(match { it.callId == "call-1" && it.shareId == "share-1" })
+        }
+        assertThat(viewModel.state.value.screenShare.remoteState).isEqualTo(RemoteScreenShareUiState.Connecting)
+        assertThat(viewModel.state.value.screenShare.shouldShowRemotePanel).isTrue()
+    }
+
+    @Test
+    fun `mobile share owner does not play back its own capture`() = runTest(dispatcher) {
+        sessionFlow.value = sampleSession(
+            connectionState = CallConnectionState.Connected,
+            localAudioState = LocalAudioState.Enabled,
+            recordingState = RecordingState.Recording,
+        )
+        val viewModel = createViewModel()
+        viewModel.onIntent(
+            CallIntent.OpenExistingCall(pairId = "pair-1", callId = "call-1", direction = CallDirection.Outgoing),
+        )
+        runCurrent()
+
+        screenShareFlow.value = ScreenShareSnapshot(
+            callId = "call-1",
+            session = sampleScreenShare(
+                source = ScreenShareSource.Mobile,
+                status = ScreenShareStatus.Live,
+                playback = sampleMediaEndpoint("https://media.test/whep"),
+            ),
+            isOwnedByCurrentUser = true,
+        )
+        advanceUntilIdle()
+
+        verify(exactly = 0) { whepPlaybackController.start(any()) }
+        assertThat(viewModel.state.value.screenShare.remoteState).isEqualTo(RemoteScreenShareUiState.None)
+        assertThat(viewModel.state.value.screenShare.shouldShowRemotePanel).isFalse()
     }
 
     @Test

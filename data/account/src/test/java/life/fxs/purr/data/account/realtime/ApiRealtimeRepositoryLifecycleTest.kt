@@ -27,6 +27,37 @@ import io.mockk.verify
 @OptIn(ExperimentalCoroutinesApi::class)
 class ApiRealtimeRepositoryLifecycleTest {
     @Test
+    fun `server initiated close is acknowledged and reconnects`() = runTest {
+        val listener = slot<WebSocketListener>()
+        val socket = mockk<WebSocket>(relaxed = true)
+        val client = mockk<OkHttpClient> {
+            every { newWebSocket(any(), capture(listener)) } returns socket
+        }
+        val repository = ApiRealtimeRepository(
+            okHttpClient = client,
+            json = Json,
+            sessionTokenHolder = SessionTokenHolder().apply {
+                update(accessToken = "token", refreshToken = "refresh", userId = "user-a")
+            },
+            api = mockk(relaxed = true),
+            realtimeUrl = "wss://example.invalid/realtime",
+            applicationScope = backgroundScope,
+        )
+        repository.start()
+        listener.captured.onOpen(socket, mockk(relaxed = true))
+        assertThat(repository.observeState().first().isConnected).isTrue()
+
+        listener.captured.onClosing(socket, 1001, "server shutting down")
+
+        verify(exactly = 1) { socket.close(1000, null) }
+        assertThat(repository.observeState().first().isConnected).isFalse()
+        testScheduler.advanceTimeBy(5_000L)
+        runCurrent()
+        verify(exactly = 2) { client.newWebSocket(any(), any()) }
+        repository.stop()
+    }
+
+    @Test
     fun `isRunning follows start and stop`() = runTest {
         val webSocket = mockk<WebSocket>(relaxed = true)
         val client = mockk<OkHttpClient> {

@@ -107,12 +107,13 @@ internal fun rememberSettingsSystemPermissions(): SettingsSystemPermissions {
                 Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:${context.packageName}"),
-                ),
+                ).resolvableOrFallback(context),
             )
         },
         openBatteryOptimizationPermission = {
             batteryOptimizationLauncher.launch(
-                BatteryOptimizationIntents.requestIntent(context, ignoresBatteryOptimizations),
+                BatteryOptimizationIntents.requestIntent(context, ignoresBatteryOptimizations)
+                    .resolvableOrFallback(context),
             )
         },
     )

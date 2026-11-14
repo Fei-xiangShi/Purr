@@ -1,13 +1,17 @@
 package life.fxs.purr.data.call.repository
 
+import java.io.InterruptedIOException
 import javax.inject.Inject
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import life.fxs.purr.core.common.PurrLogger
 import life.fxs.purr.core.network.api.PurrCallApi
 import life.fxs.purr.core.network.model.SessionRequestDto
+import life.fxs.purr.core.network.model.SessionResponseDto
 import life.fxs.purr.data.call.mapper.toCallTiming
 import life.fxs.purr.data.call.mapper.toRecordingState
 import life.fxs.purr.data.call.remote.CallStatusRemoteDataSource
@@ -28,17 +32,24 @@ internal class CallSessionPreparationCoordinator @Inject constructor(
     private val logger: PurrLogger,
 ) {
     internal var compensationTimeoutMillis: Long = DEFAULT_COMPENSATION_TIMEOUT_MILLIS
+    internal var createSessionTimeoutMillis: Long = DEFAULT_CREATE_SESSION_TIMEOUT_MILLIS
     suspend fun prepare(request: CallPreparationRequest): PreparedCallSession {
         var ownedCallId: String? = null
         try {
-            val response = api.createSession(
-                SessionRequestDto(
-                    pairId = request.pairId,
-                    recordingConsent = request.recordingConsent,
-                    expectedCallId = (request as? CallPreparationRequest.Existing)?.callId,
-                ),
+            val sessionRequest = SessionRequestDto(
+                pairId = request.pairId,
+                recordingConsent = request.recordingConsent,
+                expectedCallId = (request as? CallPreparationRequest.Existing)?.callId,
             )
+            val response = if (request is CallPreparationRequest.NewOutgoing) {
+                createOutgoingSession(sessionRequest)
+            } else {
+                api.createSession(sessionRequest)
+            }
             ownedCallId = response.callId.takeIf { response.createdByRequest }
+            // A hang-up that arrived while the creation was in flight is honoured here, now that
+            // the call id is known and the catch block below can end the invitation.
+            currentCoroutineContext().ensureActive()
             check(request !is CallPreparationRequest.NewOutgoing || response.createdByRequest) {
                 "已有未结束的通话，请先处理当前来电"
             }
@@ -78,6 +89,23 @@ internal class CallSessionPreparationCoordinator @Inject constructor(
         }
     }
 
+    /**
+     * Creating an outgoing call makes the server ring the peer. Aborting the request once it
+     * is on the wire would lose the response and with it the only handle on that invitation:
+     * the peer would keep ringing for a call nobody is in until the server expires it, and the
+     * caller's next attempt would be rejected as a conflict. The bounded request therefore
+     * always runs to completion; the caller checks for cancellation right after it.
+     */
+    private suspend fun createOutgoingSession(request: SessionRequestDto): SessionResponseDto =
+        withContext(NonCancellable) {
+            try {
+                withTimeout(createSessionTimeoutMillis) { api.createSession(request) }
+            } catch (timeout: TimeoutCancellationException) {
+                // Not a cancellation of the caller: report it as the network failure it is.
+                throw InterruptedIOException("Call creation timed out").apply { initCause(timeout) }
+            }
+        }
+
     suspend fun compensate(prepared: PreparedCallSession) {
         prepared.ownedCallId?.let { compensateOwnedCall(it) }
     }
@@ -114,6 +142,7 @@ internal class CallSessionPreparationCoordinator @Inject constructor(
     private companion object {
         const val LOG_TAG = "CallLifecycle"
         const val DEFAULT_COMPENSATION_TIMEOUT_MILLIS = 10_000L
+        const val DEFAULT_CREATE_SESSION_TIMEOUT_MILLIS = 15_000L
     }
 }
 

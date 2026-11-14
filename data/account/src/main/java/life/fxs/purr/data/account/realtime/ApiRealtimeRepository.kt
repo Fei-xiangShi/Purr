@@ -272,6 +272,13 @@ class ApiRealtimeRepository @Inject constructor(
 
         override fun onMessage(webSocket: WebSocket, text: String) = handleMessage(webSocket, text)
 
+        // OkHttp reports onClosed only after this side closes too. Without answering the server's
+        // close frame (deploy, shutdown) the dead socket stays "connected" until a ping times out.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(NORMAL_CLOSURE_STATUS, null)
+            handleClosed(webSocket)
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = handleClosed(webSocket)
 
         override fun onFailure(webSocket: WebSocket, throwable: Throwable, response: Response?) = handleClosed(webSocket)

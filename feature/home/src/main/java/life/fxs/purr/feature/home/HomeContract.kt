@@ -37,6 +37,9 @@ data class HomeState(
     val isCallable: Boolean = false,
     val lastSessionSummary: CallSessionSummary? = null,
     val isLoading: Boolean = false,
+    /** False until the first snapshot of session, pairing and call state has been combined. */
+    val hasLoadedStatus: Boolean = false,
+    val isStartingCall: Boolean = false,
     val showBatteryPrompt: Boolean = false,
 ) {
     val hasActiveCall: Boolean

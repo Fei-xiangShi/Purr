@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -358,6 +359,58 @@ class HomeViewModelTest {
             )
         }
     }
+    @Test
+    fun `overlapping refresh requests are coalesced and report one error`() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { refreshActiveCallUseCase.invoke() } coAnswers {
+            gate.await()
+            AppResult.Failure(life.fxs.purr.core.common.AppError.Network())
+        }
+        coEvery { refreshPairBondUseCase.invoke() } returns
+            AppResult.Failure(life.fxs.purr.core.common.AppError.Network())
+        withViewModel { viewModel ->
+            val effects = mutableListOf<HomeEffect>()
+            val collector = launch { viewModel.effects.collect { effects += it } }
+            runCurrent()
+            // The screen's first ON_RESUME arrives while the initial refresh is in flight.
+            viewModel.onIntent(HomeIntent.RefreshStatus)
+            runCurrent()
+            assertThat(viewModel.uiState.value.isLoading).isTrue()
+
+            gate.complete(Unit)
+            runCurrent()
+            collector.cancel()
+
+            assertThat(effects).hasSize(1)
+            assertThat(effects.single()).isInstanceOf(HomeEffect.ShowError::class.java)
+            assertThat(viewModel.uiState.value.isLoading).isFalse()
+            coVerify(exactly = 1) { refreshPairBondUseCase.invoke() }
+        }
+    }
+
+    @Test
+    fun `call button reports progress while the active call is revalidated`() = runTest(dispatcher) {
+        withViewModel { viewModel ->
+            runCurrent()
+            val gate = CompletableDeferred<Unit>()
+            coEvery { refreshActiveCallUseCase.invoke() } coAnswers {
+                gate.await()
+                AppResult.Success(Unit)
+            }
+            val effect = async { viewModel.effects.first() }
+            runCurrent()
+
+            viewModel.onIntent(HomeIntent.StartCall)
+            runCurrent()
+            assertThat(viewModel.uiState.value.isStartingCall).isTrue()
+
+            gate.complete(Unit)
+            runCurrent()
+            assertThat(effect.await()).isInstanceOf(HomeEffect.NavigateToCall::class.java)
+            assertThat(viewModel.uiState.value.isStartingCall).isFalse()
+        }
+    }
+
     @Test
     fun `background recovery does not show blocking loading state`() = runTest(dispatcher) {
         val recoveryGate = CompletableDeferred<Unit>()

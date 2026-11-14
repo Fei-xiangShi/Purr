@@ -1,5 +1,7 @@
 package life.fxs.purr.feature.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
@@ -46,6 +48,7 @@ fun HomeScreenRoute(
     val context = LocalContext.current
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onIntent(HomeIntent.RefreshStatus)
+        viewModel.onIntent(HomeIntent.CheckBatteryPrompt(BatteryOptimizationIntents.isIgnoring(context)))
     }
 
     LaunchedEffect(viewModel, context) {
@@ -55,10 +58,6 @@ fun HomeScreenRoute(
                 is HomeEffect.ShowError -> Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        viewModel.onIntent(HomeIntent.CheckBatteryPrompt(BatteryOptimizationIntents.isIgnoring(context)))
     }
 
     if (state.showBatteryPrompt) {
@@ -106,7 +105,8 @@ fun HomeScreen(
     partnerAvatarModifier: Modifier = Modifier,
 ) {
     val selfName = state.self?.displayName ?: "用户"
-    val partnerName = state.partner?.displayName ?: "暂无配对对象"
+    val partnerName = state.partner?.displayName
+        ?: if (state.hasLoadedStatus) "暂无配对对象" else "加载中…"
 
     PurrScreen {
         PurrSectionTitle(
@@ -136,6 +136,8 @@ fun HomeScreen(
                         text = partnerName,
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -156,10 +158,11 @@ fun HomeScreen(
                     false, null -> MaterialTheme.colorScheme.secondary
                 },
             )
-            if (state.isLoading) {
+            // Refresh runs on every resume; animate the chip so the panel and everything
+            // below it does not jump when it appears and disappears.
+            AnimatedVisibility(visible = state.isLoading) {
                 PurrStatusChip(
                     label = "刷新中",
-                    detail = "",
                     accentColor = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -168,13 +171,15 @@ fun HomeScreen(
         PurrPanel(title = "操作") {
             PurrPrimaryButton(
                 text = when {
+                    state.isStartingCall -> "正在准备通话..."
                     state.hasActiveCall -> "继续通话"
                     state.isEndingCall -> "正在结束通话"
                     state.isCallable -> "发起通话"
                     else -> "暂不可通话"
                 },
                 onClick = onStartCall,
-                enabled = !state.isEndingCall && (state.hasActiveCall || state.isCallable),
+                enabled = !state.isStartingCall && !state.isEndingCall &&
+                    (state.hasActiveCall || state.isCallable),
             )
             PurrSecondaryButton(
                 text = if (state.isLoading) "刷新中..." else "刷新状态",

@@ -98,6 +98,7 @@ class CallViewModel @Inject constructor(
     private var whepLiveSinceMillis: Long? = null
     private var endRequested: Boolean = false
     private var currentCallId: String? = null
+    private var activeRequest: CallPreparationRequest? = null
     private var hasStartedCurrentCall: Boolean = false
     private var hasNavigatedHome: Boolean = false
     private val locallyEndedCallIds = mutableSetOf<String>()
@@ -194,6 +195,8 @@ class CallViewModel @Inject constructor(
     }
 
     private fun startCall(request: CallPreparationRequest) {
+        if (resumeInFlightCall(request)) return
+        activeRequest = request
         prepareJob?.cancel()
         connectJob?.cancel()
         endRequested = false
@@ -244,6 +247,24 @@ class CallViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * The screen re-sends its start intent whenever it is recreated (rotation, font or
+     * display-size change, multi-window resize) while this ViewModel survives. Starting again
+     * would ask the repository to prepare a second call, which it rejects, and the live call
+     * would be presented as failed. Treat a repeat of the request in flight as a no-op.
+     */
+    private fun resumeInFlightCall(request: CallPreparationRequest): Boolean {
+        if (endRequested || activeRequest?.isSameCallAs(request) != true) return false
+        if (prepareJob?.isActive == true) return true
+        val session = _state.value.session ?: return false
+        if (!hasStartedCurrentCall || !session.connectionState.isResumable) return false
+        if (session.connectionState == CallConnectionState.Preparing && connectJob?.isActive != true) {
+            // The permission request may have been lost with the previous screen instance.
+            viewModelScope.launch { _effects.emit(CallEffect.RequestMicrophonePermission) }
+        }
+        return true
     }
 
     private fun connectPreparedCall() {
@@ -563,9 +584,9 @@ class CallViewModel @Inject constructor(
             _state.value.session?.connectionState?.isResumable != true
         ) return
         val share = snapshot.session
-        val isRemote = share != null && !snapshot.isOwnedByCurrentUser
+        val isViewer = share != null && share.isWatchableInApp(snapshot.isOwnedByCurrentUser)
         val baseRemoteState = when {
-            !isRemote -> RemoteScreenShareUiState.None
+            !isViewer -> RemoteScreenShareUiState.None
             share.status == ScreenShareStatus.Authorized -> RemoteScreenShareUiState.Preparing
             share.status == ScreenShareStatus.Live && currentWhepRequest?.shareId == share.shareId ->
                 _state.value.screenShare.remoteState
@@ -602,7 +623,7 @@ class CallViewModel @Inject constructor(
             )
         }
 
-        if (isRemote && share.status == ScreenShareStatus.Live && share.playback != null) {
+        if (isViewer && share.status == ScreenShareStatus.Live && share.playback != null) {
             maybeStartRemoteScreenPlayback(share, snapshot.isOwnedByCurrentUser)
         } else if (currentWhepRequest != null) {
             stopRemoteScreenPlayback()
@@ -620,7 +641,7 @@ class CallViewModel @Inject constructor(
         if (
             voiceMediaReady &&
             share != null &&
-            !isOwnedByCurrentUser &&
+            share.isWatchableInApp(isOwnedByCurrentUser) &&
             share.status == ScreenShareStatus.Live &&
             endpoint != null
         ) {
@@ -668,7 +689,8 @@ class CallViewModel @Inject constructor(
         if (failed.code !in WHEP_AUTO_RETRY_CODES || endRequested || cleared) return false
         val screenShare = _state.value.screenShare
         val share = screenShare.session
-        if (share == null || screenShare.isOwnedByCurrentUser || share.status != ScreenShareStatus.Live ||
+        if (share == null || !share.isWatchableInApp(screenShare.isOwnedByCurrentUser) ||
+            share.status != ScreenShareStatus.Live ||
             share.shareId != failed.request.shareId || share.callId != currentCallId ||
             failed.request != currentWhepRequest
         ) return false
@@ -693,7 +715,8 @@ class CallViewModel @Inject constructor(
         val screenShare = _state.value.screenShare
         val share = screenShare.session
         val endpoint = share?.playback
-        if (endRequested || cleared || share == null || endpoint == null || screenShare.isOwnedByCurrentUser ||
+        if (endRequested || cleared || share == null || endpoint == null ||
+            !share.isWatchableInApp(screenShare.isOwnedByCurrentUser) ||
             share.status != ScreenShareStatus.Live || share.shareId != shareId || share.callId != currentCallId ||
             currentWhepRequest?.shareId != shareId
         ) {
@@ -823,7 +846,20 @@ private const val WHEP_TOKEN_REFRESH_WINDOW_MILLIS = 30_000L
 private fun AppError.toCallUserMessage(fallbackMessage: String): String = when (this) {
     is AppError.Network -> "网络连接失败，请检查网络后重试"
     is AppError.Unexpected -> fallbackMessage
-    else -> toUserMessage().takeIf(String::isNotBlank) ?: fallbackMessage
+    // Call-layer validation failures are internal state descriptions written for logs
+    // ("Call media is not connected"); only messages authored for users are shown as-is.
+    else -> toUserMessage().takeIf { it.isNotBlank() && it.isUserFacingCallMessage() } ?: fallbackMessage
+}
+
+private fun String.isUserFacingCallMessage(): Boolean =
+    any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+
+private fun CallPreparationRequest.isSameCallAs(other: CallPreparationRequest): Boolean = when (this) {
+    is CallPreparationRequest.NewOutgoing ->
+        other is CallPreparationRequest.NewOutgoing && other.pairId == pairId
+    is CallPreparationRequest.Existing ->
+        other is CallPreparationRequest.Existing && other.pairId == pairId &&
+            other.callId == callId && other.direction == direction
 }
 
 private fun CallSession.toScreenState(): CallScreenState {

@@ -47,11 +47,17 @@ class RealtimeSessionCoordinator @Inject constructor(
         if (!started.compareAndSet(false, true)) return
 
         applicationScope.launch {
+            var previousUserId: String? = null
             observeAuthSession()
                 .map { session -> session?.self?.userId }
                 .distinctUntilChanged()
                 .collectLatest { userId ->
-                    stopRealtimeUpdates()
+                    // Only a sign-out or account switch invalidates realtime state. On a cold
+                    // start the FCM wake worker observes the same restored session and may already
+                    // have started the socket and an active-call refresh; stopping here would
+                    // discard that refresh and the incoming call with it.
+                    if (previousUserId != null) stopRealtimeUpdates()
+                    previousUserId = userId
                     if (userId != null) runSession()
                 }
         }

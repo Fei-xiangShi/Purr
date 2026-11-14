@@ -23,8 +23,8 @@ private const val CALL_DIAGNOSTICS_ROUTE = "diagnostics"
 internal fun CallNavHost(
     state: CallState,
     callDurationSeconds: Long,
-    localAudioLevel: Float,
-    remoteAudioLevel: Float,
+    localAudioLevel: () -> Float,
+    remoteAudioLevel: () -> Float,
     partnerName: String,
     partnerAvatarUrl: String?,
     partnerAvatarModifier: Modifier,

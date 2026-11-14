@@ -1,5 +1,7 @@
 package life.fxs.purr.feature.settings
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -200,6 +202,26 @@ fun SettingsScreen(
     batteryOptimizationIgnored: Boolean = false,
     onRequestIgnoreBatteryOptimizations: () -> Unit = {},
 ) {
+    var logoutConfirmationVisible by rememberSaveable { mutableStateOf(false) }
+    if (logoutConfirmationVisible) {
+        AlertDialog(
+            onDismissRequest = { logoutConfirmationVisible = false },
+            title = { Text("退出登录？") },
+            text = { Text("退出后将不再收到来电，需要重新输入账号和密码才能登录。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        logoutConfirmationVisible = false
+                        onIntent(SettingsIntent.Logout)
+                    },
+                ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { logoutConfirmationVisible = false }) { Text("取消") }
+            },
+        )
+    }
+
     PurrScreen {
         PurrSectionTitle(
             eyebrow = "设置",
@@ -317,7 +339,7 @@ fun SettingsScreen(
 
         PurrPrimaryButton(
             text = if (state.isLoggingOut) "退出中..." else "退出登录",
-            onClick = { onIntent(SettingsIntent.Logout) },
+            onClick = { logoutConfirmationVisible = true },
             enabled = !state.isBusy,
             containerColor = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,

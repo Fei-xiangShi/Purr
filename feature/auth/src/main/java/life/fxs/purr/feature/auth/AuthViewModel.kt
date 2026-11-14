@@ -32,6 +32,7 @@ class AuthViewModel @Inject constructor(
     }
 
     private fun submit() {
+        if (_state.value.isLoading) return
         val username = _state.value.username.trim()
         val password = _state.value.password
         if (username.isBlank() || password.isBlank()) {
@@ -39,17 +40,19 @@ class AuthViewModel @Inject constructor(
             return
         }
 
+        _state.value = _state.value.copy(isLoading = true, errorMessage = null)
         viewModelScope.launch {
-            _state.value = _state.value.copy(isLoading = true, errorMessage = null)
             when (val result = loginUseCase(username, password)) {
                 is AppResult.Success -> {
                     _state.value = _state.value.copy(isLoading = false, password = "")
                     _effects.emit(AuthEffect.NavigateHome)
                 }
                 is AppResult.Failure -> {
-                    val message = result.error.toUserMessage()
-                    _state.value = _state.value.copy(isLoading = false, errorMessage = message)
-                    _effects.emit(AuthEffect.ShowError(message))
+                    // Shown inline under the fields; a toast on top would only repeat it.
+                    _state.value = _state.value.copy(
+                        isLoading = false,
+                        errorMessage = result.error.toUserMessage(),
+                    )
                 }
             }
         }

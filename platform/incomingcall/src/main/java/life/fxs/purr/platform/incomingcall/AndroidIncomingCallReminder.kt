@@ -78,6 +78,10 @@ internal class AndroidIncomingCallReminder @Inject constructor(
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            // Safety net: this ongoing notification is normally dismissed by the coordinator when
+            // the call ends. If the process is killed while ringing nobody would ever remove it,
+            // so let the system drop it once the server-side invitation has certainly expired.
+            .setTimeoutAfter(MAX_REMINDER_LIFETIME_MILLIS)
             .setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(
                     caller,
@@ -157,5 +161,7 @@ internal class AndroidIncomingCallReminder @Inject constructor(
         const val CHANNEL_ID = "purr_incoming_call_channel_v2"
         const val NOTIFICATION_TAG = "incoming-call"
         const val NOTIFICATION_ID = 1002
+        /** Comfortably above the server's 120 s unanswered-invitation expiry. */
+        const val MAX_REMINDER_LIFETIME_MILLIS = 3 * 60_000L
     }
 }

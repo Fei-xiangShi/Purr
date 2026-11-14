@@ -145,7 +145,7 @@ class SettingsViewModelTest {
     @Test
     fun `failed avatar upload exits busy state and can be retried`() = runTest(dispatcher) {
         coEvery { uploadAvatarUseCase.invoke(any(), any()) } returns
-            AppResult.Failure(AppError.Network("上传失败")) andThen
+            AppResult.Failure(AppError.Validation("上传失败")) andThen
             AppResult.Success(SelfProfile("user-a", "User A", "https://avatar.test/retry.png"))
         val image = byteArrayOf(1, 2, 3)
         withViewModel { viewModel ->
@@ -224,6 +224,24 @@ class SettingsViewModelTest {
             assertThat(viewModel.state.value.displayName).isEqualTo("New Name")
             assertThat(effect.await()).containsExactly(SettingsEffect.ShowMessage("显示名修改成功"))
             coVerify(exactly = 1) { updateDisplayNameUseCase.invoke("New Name") }
+        }
+    }
+
+    @Test
+    fun `session refresh keeps a display name that is being edited`() = runTest(dispatcher) {
+        withViewModel { viewModel ->
+            runCurrent()
+            viewModel.onIntent(SettingsIntent.DisplayNameChanged("Draft name"))
+
+            // An unrelated session update, e.g. a token refresh.
+            authState.value = session().copy(accessToken = "access-token-2")
+            runCurrent()
+            assertThat(viewModel.state.value.displayName).isEqualTo("Draft name")
+
+            // A name saved elsewhere replaces the draft.
+            authState.value = session().copy(self = SelfProfile(userId = "user-a", displayName = "Renamed"))
+            runCurrent()
+            assertThat(viewModel.state.value.displayName).isEqualTo("Renamed")
         }
     }
 
