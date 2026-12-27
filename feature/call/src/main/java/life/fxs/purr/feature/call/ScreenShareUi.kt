@@ -190,7 +190,7 @@ internal fun LocalScreenShareStatus(state: CallScreenShareState) {
         } else {
             Color.White.copy(alpha = 0.82f)
         },
-        maxLines = 1,
+        maxLines = if (state.localState is LocalScreenShareState.Failed) 3 else 1,
         overflow = TextOverflow.Ellipsis,
     )
 }
@@ -240,7 +240,7 @@ internal fun RemoteScreenSharePanel(
                 }
                 Text(state.remoteStatusLabel(), color = Color.White)
                 if (state.remoteState == RemoteScreenShareUiState.Buffering) {
-                    Text("正在等待连续画面，恢复后自动播放", color = Color.White,
+                    Text(state.retryMessage ?: "正在等待连续画面，恢复后自动播放", color = Color.White,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 if (state.remoteState == RemoteScreenShareUiState.Failed) {
@@ -316,7 +316,7 @@ internal fun ScreenShareSourceSheet(
             )
             ListItem(
                 headlineContent = { Text("OBS 推流") },
-                supportingContent = { Text("H.265 硬件编码；使用 WHIP 或加密 SRT") },
+                supportingContent = { Text("H.264 或 H.265 硬件编码；使用 WHIP 或加密 SRT") },
                 leadingContent = { Icon(Icons.Rounded.Computer, contentDescription = null) },
                 modifier = Modifier.fillMaxWidth(),
                 trailingContent = {
@@ -347,7 +347,7 @@ private fun PublishQualitySelector(
             }
         }
         Text(
-            "H.265 硬件编码，观看设备须支持 H.265 硬件解码。手机投屏保持屏幕比例，不超过屏幕原始分辨率。",
+            "手机投屏优先使用 H.265。720P/30fps 可回退至 H.264，软件编码可能增加耗电。画面按原比例缩放。",
             style = MaterialTheme.typography.bodySmall,
         )
     }
@@ -368,10 +368,10 @@ internal fun ObsSetupDialog(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("OBS 的 WHIP 模式可选择 H.265/HEVC 时，填写以下 WHIP 地址和 Bearer Token；否则使用下方 SRT 输出方式。")
+                Text("OBS 的 WHIP 模式填写以下地址和 Bearer Token。优先使用 H.264 以兼容更多观看设备，也可用 H.265。音频选 Opus。")
                 Text(
                     "视频 → 输出分辨率 ${quality.shortSide * 16 / 9}×${quality.shortSide}，" +
-                        "${quality.framesPerSecond} fps；输出 → H.265/HEVC Main（8 位），CBR ${quality.bitrate / 1_000} Kbps，关键帧间隔 1 秒。",
+                        "${quality.framesPerSecond} fps；输出 → H.264 或 H.265 Main（8 位），CBR ${quality.bitrate / 1_000} Kbps，关键帧间隔 1 秒。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
@@ -384,7 +384,7 @@ internal fun ObsSetupDialog(
                     Text("SRT 输出（已加密）", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "输出 → 高级 → 录像 → 自定义输出（FFmpeg）→ 输出到 URL；容器选 MPEG-TS，" +
-                            "视频选 HEVC 硬件编码器，音频选 Opus（48 kHz、双声道、128 Kbps）。" +
+                            "视频选 H.264 或 HEVC 硬件编码器，音频选 Opus（48 kHz、双声道、128 Kbps）。" +
                             "粘贴完整 SRT URL 后点击开始录像发送；URL 已含 Stream ID 和加密口令。",
                         style = MaterialTheme.typography.bodySmall,
                     )

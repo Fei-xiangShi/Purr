@@ -32,6 +32,7 @@ kotlin {
 }
 
 dependencies {
+    api(projects.core.screencontract)
     implementation(projects.core.common)
     implementation(projects.core.model)
     implementation(libs.androidx.core.ktx)

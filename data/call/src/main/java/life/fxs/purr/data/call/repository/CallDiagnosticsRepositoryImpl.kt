@@ -1,7 +1,7 @@
 package life.fxs.purr.data.call.repository
 
 import android.os.SystemClock
-import io.livekit.android.room.Room
+import life.fxs.purr.data.call.livekit.CallRoom
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +41,6 @@ class CallDiagnosticsRepositoryImpl @Inject constructor(
                 audioLevelProvider.remoteAudioLevel,
             ) { rtcMetrics, localAudioLevel, remoteAudioLevel ->
                 rtcMetrics.copy(
-                    remoteConnected = room?.remoteParticipants?.isNotEmpty() == true,
                     audio = rtcMetrics.audio.copy(
                         localLevelPercent = (localAudioLevel * 100f).roundToInt().coerceIn(0, 100),
                         remoteLevelPercent = (remoteAudioLevel * 100f).roundToInt().coerceIn(0, 100),
@@ -53,7 +52,7 @@ class CallDiagnosticsRepositoryImpl @Inject constructor(
         }
         .flowOn(Dispatchers.Default)
 
-    private fun observeRtcMetrics(room: Room?): Flow<CallQualityMetrics> = flow {
+    private fun observeRtcMetrics(room: CallRoom?): Flow<CallQualityMetrics> = flow {
         var previousSample: RtpByteSample? = null
         var scheduledAtMillis = SystemClock.elapsedRealtime()
         while (currentCoroutineContext().isActive) {

@@ -176,11 +176,11 @@ private fun StreamDiagnosticsPanel(
             DiagnosticMetricRow("发送采样", if (fresh) "实时 · 每秒更新" else "数据已过期")
             if (fresh) {
                 DiagnosticMetricRow("发送编码", sample.codec ?: NO_DATA)
-                DiagnosticMetricRow("编码尺寸", "${sample.width} × ${sample.height}")
+                DiagnosticMetricRow("编码尺寸", if (sample.width != null && sample.height != null) "${sample.width} × ${sample.height}" else NO_DATA)
                 DiagnosticMetricRow("实际编码帧率", sample.framesPerSecond.asFps())
                 DiagnosticMetricRow("实际发送码率（音视频）", sample.bitrateKbps.asBitrate())
                 DiagnosticMetricRow("视频编码目标", sample.targetBitrateKbps.asBitrate())
-                DiagnosticMetricRow("发送队列（音视频帧）", "${sample.queuedFrames} / ${sample.queueCapacity}")
+                DiagnosticMetricRow("发送队列（音视频帧）", if (sample.queuedFrames != null && sample.queueCapacity != null) "${sample.queuedFrames} / ${sample.queueCapacity}" else NO_DATA)
                 DiagnosticMetricRow("本次连接本地视频丢帧", sample.droppedVideoFrames?.toString() ?: NO_DATA)
                 DiagnosticMetricRow("本次连接本地音频丢帧", sample.droppedAudioFrames?.toString() ?: NO_DATA)
                 Text("静止画面会主动降低帧率。发送码率和队列不能证明远端收到了数据；当前推流库未提供远端丢包及带宽反馈。",
@@ -192,7 +192,7 @@ private fun StreamDiagnosticsPanel(
             DiagnosticMetricRow("观看采样", if (fresh) "实时 · 每秒更新" else "数据已过期")
             if (fresh) {
                 DiagnosticMetricRow("接收编码", sample.codec ?: NO_DATA)
-                DiagnosticMetricRow("解码器", sample.decoder ?: "硬件解码 · 名称未报告")
+                DiagnosticMetricRow("解码器", sample.decoder ?: NO_DATA)
                 DiagnosticMetricRow("解码尺寸", if (sample.width != null && sample.height != null) "${sample.width} × ${sample.height}" else NO_DATA)
                 DiagnosticMetricRow("实际解码帧率", sample.framesPerSecond.asFps())
                 DiagnosticMetricRow("视频接收码率", sample.bitrateKbps.asBitrate())

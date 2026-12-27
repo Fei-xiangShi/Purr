@@ -6,6 +6,7 @@ enum class ScreenShareFailureCode(val reportable: Boolean) {
     CredentialsExpired(false),
     StreamEnded(false),
     Signaling(true),
+    NetworkUnavailable(true),
     IceConnection(true),
     FirstFrameTimeout(true),
     ConnectTimeout(true),

@@ -71,6 +71,7 @@ class ApiRealtimeRepository @Inject constructor(
     private var callStateRevision = 0L
     private var refreshSequence = 0L
     private val consumedIncomingCalls = ConsumedIncomingCallRegistry()
+    private val declinedInvitations = ConsumedIncomingCallRegistry()
     private val endedCalls = ConsumedIncomingCallRegistry()
     private val activeCallRefreshMutex = Mutex()
 
@@ -104,6 +105,7 @@ class ApiRealtimeRepository @Inject constructor(
         socket = null
         reconnectAttempt = 0
         consumedIncomingCalls.clear()
+        declinedInvitations.clear()
         endedCalls.clear()
         state.value = RealtimeState()
     }
@@ -117,7 +119,8 @@ class ApiRealtimeRepository @Inject constructor(
             if (!shouldRun || requestIdentity != Triple(lifecycleGeneration, callStateRevision, refreshSequence)) {
                 return@synchronized
             }
-            val currentActiveCall = activeCall?.takeUnless { endedCalls.contains(it.callId) }
+            val currentActiveCall = activeCall?.takeUnless { isSuppressed(it.callId, it.callState) }
+            if (currentActiveCall?.callState == "active") consumedIncomingCalls.markConsumed(currentActiveCall.callId)
             val candidate = currentActiveCall.toIncomingCallOrNull(consumedIncomingCalls::contains)
             state.update { current -> current.copy(
                 incomingCallCandidate = candidate,
@@ -128,8 +131,18 @@ class ApiRealtimeRepository @Inject constructor(
     } }
 
     override suspend fun declineIncomingCall(callId: String): AppResult<Unit> = appResult {
+        val generation = synchronized(this@ApiRealtimeRepository) { lifecycleGeneration }
         api.endCall(callId)
-        consumeIncomingCall(callId)
+        synchronized(this@ApiRealtimeRepository) {
+            if (generation != lifecycleGeneration) return@synchronized
+            callStateRevision++
+            consumedIncomingCalls.markConsumed(callId)
+            declinedInvitations.markConsumed(callId)
+            state.update { current -> current.copy(
+                incomingCallCandidate = current.incomingCallCandidate?.takeUnless { it.callId == callId },
+                activeCall = current.activeCall?.takeUnless { it.callId == callId },
+            ) }
+        }
     }
 
     @Synchronized
@@ -212,6 +225,9 @@ class ApiRealtimeRepository @Inject constructor(
             event.callId?.let(consumedIncomingCalls::markConsumed)
             event.callId?.let(endedCalls::markConsumed)
         }
+        if (event.type == SNAPSHOT_EVENT && event.callState == "active") {
+            event.callId?.let(consumedIncomingCalls::markConsumed)
+        }
         if (event.type == SCREEN_SHARE_CHANGED_EVENT) {
             event.callId?.let { callId ->
                 screenShareInvalidations.publish(
@@ -230,10 +246,13 @@ class ApiRealtimeRepository @Inject constructor(
                 event = event,
                 currentUserId = sessionTokenHolder.userId(),
                 isConsumed = consumedIncomingCalls::contains,
-                isEnded = endedCalls::contains,
+                isEnded = { isSuppressed(it, event.callState) },
             )
         }
     }
+
+    private fun isSuppressed(callId: String, callState: String?): Boolean =
+        endedCalls.contains(callId) || (callState != "active" && declinedInvitations.contains(callId))
 
     @Synchronized
     private fun handleClosed(webSocket: WebSocket) {
@@ -317,11 +336,15 @@ internal fun RealtimeState.applyRealtimeEvent(
             ?.takeUnless { isConsumed(it.callId) },
     )
     PRESENCE_EVENT -> copy(partnerOnline = event.partnerOnline)
-    CALL_STARTED_EVENT -> copy(
-        activeCall = event.toActiveCallOrNull(currentUserId)?.takeUnless { isEnded(it.callId) },
-        incomingCallCandidate = event.toIncomingCallOrNull(currentUserId)
-            ?.takeUnless { isConsumed(it.callId) },
-    )
+    CALL_STARTED_EVENT -> event.toActiveCallOrNull(currentUserId)
+        ?.takeUnless { isEnded(it.callId) }
+        ?.let { started ->
+            copy(
+                activeCall = started,
+                incomingCallCandidate = event.toIncomingCallOrNull(currentUserId)
+                    ?.takeUnless { isConsumed(it.callId) },
+            )
+        } ?: this
     CALL_ENDED_EVENT -> copy(
         incomingCallCandidate = incomingCallCandidate?.takeUnless { it.callId == event.callId },
         activeCall = activeCall?.takeUnless { it.callId == event.callId },
@@ -338,6 +361,7 @@ private fun RealtimeEventDto.toActiveCallOrNull(currentUserId: String?): ActiveC
 }
 
 internal fun RealtimeEventDto.toIncomingCallOrNull(currentUserId: String?): IncomingCall? {
+    if (currentUserId == null || (callState != null && callState != "waiting")) return null
     val eventCallId = callId ?: return null
     val eventPairId = pairId ?: return null
     val eventCallerUserId = callerUserId ?: return null
@@ -349,7 +373,7 @@ internal fun RealtimeEventDto.toIncomingCallOrNull(currentUserId: String?): Inco
 internal fun ActiveCallDto?.toIncomingCallOrNull(
     isConsumed: (String) -> Boolean = { false },
 ): IncomingCall? {
-    val activeCall = this?.takeIf { it.isIncoming } ?: return null
+    val activeCall = this?.takeIf { it.isIncoming && (it.callState == null || it.callState == "waiting") } ?: return null
     if (isConsumed(activeCall.callId)) return null
     return IncomingCall(
         callId = activeCall.callId,

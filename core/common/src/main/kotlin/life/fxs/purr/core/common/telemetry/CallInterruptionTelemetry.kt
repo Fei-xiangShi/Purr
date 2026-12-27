@@ -1,4 +1,4 @@
-package life.fxs.purr.core.media.telemetry
+package life.fxs.purr.core.common.telemetry
 
 enum class CallInterruptionTransitionPhase {
     Suspend,

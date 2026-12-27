@@ -221,7 +221,7 @@ class HomeViewModel @Inject constructor(
     }
 }
 
-private fun RealtimeState.serverCallTarget() = activeCall?.let {
+private fun RealtimeState.serverCallTarget() = activeCall?.takeUnless { it.callId == incomingCallCandidate?.callId }?.let {
     HomeCallTarget.Existing(it.pairId, it.callId, if (it.isIncoming) CallDirection.Incoming else CallDirection.Outgoing)
 }
 

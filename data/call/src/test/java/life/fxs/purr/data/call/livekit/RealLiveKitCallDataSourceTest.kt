@@ -87,8 +87,7 @@ class RealLiveKitCallDataSourceTest {
         assertThat(audioLevelProvider.localAudioLevel.value).isEqualTo(0f)
         verify(exactly = 1) { harness.localAudioTrack.addSink(audioLevelProvider) }
         verify(exactly = 1) { harness.localAudioTrack.removeSink(audioLevelProvider) }
-        verify(exactly = 1) { harness.room.disconnect() }
-        verify(exactly = 1) { harness.room.release() }
+        verifyReleased(harness.room)
 
         harness.events.emit(
             RoomEvent.Disconnected(
@@ -98,8 +97,7 @@ class RealLiveKitCallDataSourceTest {
             ),
         )
         runCurrent()
-        verify(exactly = 1) { harness.room.disconnect() }
-        verify(exactly = 1) { harness.room.release() }
+        verifyReleased(harness.room)
         observer.cancel()
     }
 
@@ -121,8 +119,7 @@ class RealLiveKitCallDataSourceTest {
         assertThat(observed.filterIsInstance<MediaCallEvent.ConnectionLost>()).hasSize(1)
         assertThat(observed.filterIsInstance<MediaCallEvent.Disconnected>()).isEmpty()
         assertThat(roomStateProvider.room.value).isNull()
-        verify(exactly = 1) { harness.room.disconnect() }
-        verify(exactly = 1) { harness.room.release() }
+        verifyReleased(harness.room)
         observer.cancel()
     }
 
@@ -158,8 +155,8 @@ class RealLiveKitCallDataSourceTest {
         assertThat(connected).hasSize(2)
         assertThat(connected.last().generation).isGreaterThan(connected.first().generation)
         assertThat(observed.filterIsInstance<MediaCallEvent.AudioStateChanged>().last().muted).isTrue()
-        assertThat(roomStateProvider.room.value).isSameInstanceAs(second.room)
-        verify(exactly = 1) { first.room.release() }
+        assertThat(roomStateProvider.room.value?.room).isSameInstanceAs(second.room)
+        verifyReleased(first.room)
         verify(exactly = 0) { second.room.release() }
         observer.cancel()
     }
@@ -195,13 +192,24 @@ class RealLiveKitCallDataSourceTest {
         assertThat(observed.filterIsInstance<MediaCallEvent.Failed>()).isEmpty()
         assertThat(observed.filterIsInstance<MediaCallEvent.Disconnected>()).isEmpty()
         assertThat(roomStateProvider.room.value).isNull()
-        verify(exactly = 1) { second.room.release() }
+        verifyReleased(second.room)
         observer.cancel()
     }
 
     @Test
-    fun `local quality maps to uplink remote to downlink and unknown to no data`() = runTest(dispatcher) {
+    fun `recording participant is not a connected peer`() {
         val harness = roomHarness()
+        val recorder = Participant.Identity("egress-1")
+        val peer = Participant.Identity("user-b-call-1")
+        every { harness.room.remoteParticipants } returns mapOf(recorder to mockk<RemoteParticipant>())
+        assertThat(harness.room.callPeer("call-1")).isNull()
+        every { harness.room.remoteParticipants } returns mapOf(recorder to mockk<RemoteParticipant>(), peer to harness.remoteParticipant)
+        assertThat(harness.room.callPeer("call-1")?.value).isSameInstanceAs(harness.remoteParticipant)
+    }
+
+    @Test
+    fun `local quality maps to uplink remote to downlink and unknown to no data`() = runTest(dispatcher) {
+        val harness = roomHarness(existingRemoteTrack = mockk(relaxed = true))
         every { roomFactory.create() } returns harness.room
         val source = source()
         val observed = mutableListOf<MediaCallEvent>()
@@ -251,7 +259,7 @@ class RealLiveKitCallDataSourceTest {
 
         assertThat(observed.filterIsInstance<MediaCallEvent.Reconnecting>()).hasSize(1)
         assertThat(observed.filterIsInstance<MediaCallEvent.Disconnected>()).isEmpty()
-        assertThat(roomStateProvider.room.value).isSameInstanceAs(harness.room)
+        assertThat(roomStateProvider.room.value?.room).isSameInstanceAs(harness.room)
         verify(exactly = 0) { harness.room.disconnect() }
         verify(exactly = 0) { harness.room.release() }
 
@@ -259,7 +267,7 @@ class RealLiveKitCallDataSourceTest {
         runCurrent()
 
         assertThat(observed.filterIsInstance<MediaCallEvent.Reconnected>()).hasSize(1)
-        assertThat(roomStateProvider.room.value).isSameInstanceAs(harness.room)
+        assertThat(roomStateProvider.room.value?.room).isSameInstanceAs(harness.room)
         verify(exactly = 0) { harness.room.disconnect() }
         verify(exactly = 0) { harness.room.release() }
         observer.cancel()
@@ -379,8 +387,7 @@ class RealLiveKitCallDataSourceTest {
         val failure = observed.filterIsInstance<MediaCallEvent.Failed>().single()
         assertThat(failure.reason).isEqualTo("provider failed")
         assertThat(roomStateProvider.room.value).isNull()
-        verify(exactly = 1, timeout = 2_000) { harness.room.disconnect() }
-        verify(exactly = 1, timeout = 2_000) { harness.room.release() }
+        verifyReleased(harness.room)
         observer.cancel()
     }
 
@@ -405,8 +412,7 @@ class RealLiveKitCallDataSourceTest {
         joinAll(connectJob, disconnectJob)
 
         assertThat(roomStateProvider.room.value).isNull()
-        verify(exactly = 1) { harness.room.disconnect() }
-        verify(exactly = 1) { harness.room.release() }
+        verifyReleased(harness.room)
     }
 
     @Test
@@ -421,7 +427,7 @@ class RealLiveKitCallDataSourceTest {
         val result = runCatching { source.execute(connectCommand()) }
 
         assertThat(result.exceptionOrNull()).isNull()
-        assertThat(roomStateProvider.room.value).isSameInstanceAs(second.room)
+        assertThat(roomStateProvider.room.value?.room).isSameInstanceAs(second.room)
         verify(exactly = 2) { roomFactory.create() }
         verify(exactly = 0) { second.room.disconnect() }
     }
@@ -449,7 +455,7 @@ class RealLiveKitCallDataSourceTest {
         runCurrent()
 
         assertThat(observed.filterIsInstance<MediaCallEvent.Failed>()).isEmpty()
-        assertThat(roomStateProvider.room.value).isSameInstanceAs(second.room)
+        assertThat(roomStateProvider.room.value?.room).isSameInstanceAs(second.room)
         verify(exactly = 0) { second.room.disconnect() }
         observer.cancel()
     }
@@ -476,7 +482,7 @@ class RealLiveKitCallDataSourceTest {
             assertThat(observed.filterIsInstance<MediaCallEvent.Failed>().single().reason)
                 .isEqualTo("room creation failed")
             assertThat(secondAttempt.exceptionOrNull()).isNull()
-            assertThat(roomStateProvider.room.value).isSameInstanceAs(recovered.room)
+            assertThat(roomStateProvider.room.value?.room).isSameInstanceAs(recovered.room)
             observer.cancel()
         }
 
@@ -644,6 +650,11 @@ class RealLiveKitCallDataSourceTest {
         verify(atLeast = 2) { remoteTrack.setVolume(0.0) }
     }
 
+    private fun verifyReleased(room: Room) {
+        verify(exactly = 1, timeout = 2_000) { room.release() }
+        verify(exactly = 1) { room.disconnect() }
+    }
+
     private fun source() = RealLiveKitCallDataSource(
         roomFactory = roomFactory,
         roomStateProvider = roomStateProvider,
@@ -693,7 +704,7 @@ class RealLiveKitCallDataSourceTest {
         val localAudioTrack = mockk<LocalAudioTrack>(relaxed = true)
         val remoteParticipant = mockk<RemoteParticipant>()
         val remotePublication = mockk<RemoteTrackPublication>()
-        val remoteIdentity = mockk<io.livekit.android.room.participant.Participant.Identity>(relaxed = true)
+        val remoteIdentity = Participant.Identity("user-b-call-1")
         val remoteSid = Participant.Sid("remote-sid")
         val attributes = mutableMapOf<String, String>()
         val remoteAttributes = mutableMapOf<String, String>()

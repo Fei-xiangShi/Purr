@@ -29,6 +29,7 @@ internal class AndroidIncomingCallReminder @Inject constructor(
     @ApplicationContext context: Context,
     private val intentFactory: IncomingCallIntentFactory,
     private val avatarLoader: CallNotificationAvatarLoader,
+    private val fullScreenIntentCapability: FullScreenIntentCapability,
     @ApplicationScope private val applicationScope: CoroutineScope,
 ) : IncomingCallReminder {
     private val appContext = context.applicationContext
@@ -91,7 +92,7 @@ internal class AndroidIncomingCallReminder @Inject constructor(
             )
             // Always set: without the permission the system degrades it to a heads-up notification,
             // while CallStyle validation still requires the field.
-            .setFullScreenIntent(openIntent, true)
+            .setFullScreenIntent(openIntent, fullScreenIntentCapability.canUse())
 
         try {
             notificationManager.notify(NOTIFICATION_TAG, NOTIFICATION_ID, notificationBuilder.build())

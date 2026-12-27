@@ -27,6 +27,36 @@ import io.mockk.verify
 @OptIn(ExperimentalCoroutinesApi::class)
 class ApiRealtimeRepositoryLifecycleTest {
     @Test
+    fun `successful decline clears resumable call before websocket confirmation`() = runTest {
+        val api = mockk<PurrCallApi>(relaxed = true) {
+            io.mockk.coEvery { getActiveCall() } returns ActiveCallResponseDto(activeCall = incomingCall())
+        }
+        val repository = ApiRealtimeRepository(
+            okHttpClient = mockk(relaxed = true),
+            json = Json,
+            sessionTokenHolder = SessionTokenHolder().apply { update("token", "refresh", "user-a") },
+            api = api,
+            realtimeUrl = "wss://example.invalid/realtime",
+            applicationScope = backgroundScope,
+        )
+        repository.start()
+        repository.refreshActiveCall()
+        assertThat(repository.observeState().first().activeCall).isNotNull()
+        repository.declineIncomingCall("call-1")
+        assertThat(repository.observeState().first().activeCall).isNull()
+        repository.refreshActiveCall()
+        assertThat(repository.observeState().first().incomingCallCandidate).isNull()
+        assertThat(repository.observeState().first().activeCall).isNull()
+        io.mockk.coEvery { api.getActiveCall() } returns ActiveCallResponseDto(
+            activeCall = incomingCall().copy(callState = "active"),
+        )
+        repository.refreshActiveCall()
+        assertThat(repository.observeState().first().activeCall?.callId).isEqualTo("call-1")
+        assertThat(repository.observeState().first().incomingCallCandidate).isNull()
+        repository.stop()
+    }
+
+    @Test
     fun `server initiated close is acknowledged and reconnects`() = runTest {
         val listener = slot<WebSocketListener>()
         val socket = mockk<WebSocket>(relaxed = true)

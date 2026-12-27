@@ -56,6 +56,23 @@ class CallMediaEventReducerTest {
     }
 
     @Test
+    fun `returning to an empty room clears the previous peer interruption and quality`() {
+        val original = session()
+        val interrupted = original.copy(
+            interruptionState = original.interruptionState.copy(remote = RemoteCallInterruption.Resuming("old")),
+            uiSnapshot = original.uiSnapshot.copy(
+                remoteParticipantConnected = true,
+                networkQuality = original.uiSnapshot.networkQuality.copy(uplinkScore = 4, downlinkScore = 2),
+            ),
+        )
+        val restored = requireNotNull(reducer.reduce(interrupted, MediaCallEvent.Reconnected("call-1", 7L, null, false)))
+        assertThat(restored.interruptionState.remote).isEqualTo(RemoteCallInterruption.None)
+        assertThat(restored.uiSnapshot.remoteParticipantConnected).isFalse()
+        assertThat(restored.uiSnapshot.networkQuality.downlinkScore).isNull()
+        assertThat(restored.uiSnapshot.networkQuality.uplinkScore).isEqualTo(4)
+    }
+
+    @Test
     fun `event for another call is ignored`() {
         val reduced = reducer.reduce(
             session = session(),

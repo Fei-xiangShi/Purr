@@ -51,7 +51,9 @@ class CallTelemetryCoordinator @Inject constructor(
                     while (currentCoroutineContext().isActive) {
                         delay(SAMPLE_INTERVAL_MILLIS)
                         try {
-                            val collected = metricsCollector.collect(roomStateProvider.room.value, previous)
+                            val room = roomStateProvider.room.value?.takeIf { it.callId == callId } ?: continue
+                            val collected = metricsCollector.collect(room, previous)
+                            if (roomStateProvider.room.value !== room) continue
                             previous = collected.sample
                             telemetryRepository.report(
                                 callId = callId,

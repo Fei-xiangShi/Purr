@@ -28,6 +28,7 @@ include(
     ":core:network",
     ":core:presentation",
     ":core:media",
+    ":core:screencontract",
     ":core:screenpublisher",
     ":core:designsystem",
     ":domain:account",

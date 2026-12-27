@@ -74,7 +74,7 @@ class RealtimeSessionCoordinator @Inject constructor(
         ) { foreground, isOngoing, isRinging, running ->
             when {
                 foreground -> Mode.Foreground
-                isOngoing || isRinging -> Mode.BackgroundHeld
+                isOngoing || isRinging -> if (running) Mode.BackgroundHeld else Mode.BackgroundRestart
                 running -> Mode.BackgroundIdleRunning
                 else -> Mode.BackgroundIdleStopped
             }
@@ -89,6 +89,7 @@ class RealtimeSessionCoordinator @Inject constructor(
                             delay(RECOVERY_INTERVAL)
                         }
                     }
+                    Mode.BackgroundRestart -> startRealtimeUpdates()
                     Mode.BackgroundHeld, Mode.BackgroundIdleStopped -> Unit
                     Mode.BackgroundIdleRunning -> {
                         delay(BACKGROUND_SOCKET_GRACE)
@@ -98,7 +99,7 @@ class RealtimeSessionCoordinator @Inject constructor(
             }
     }
 
-    private enum class Mode { Foreground, BackgroundHeld, BackgroundIdleRunning, BackgroundIdleStopped }
+    private enum class Mode { Foreground, BackgroundRestart, BackgroundHeld, BackgroundIdleRunning, BackgroundIdleStopped }
 
     internal companion object {
         val BACKGROUND_SOCKET_GRACE = 5.minutes

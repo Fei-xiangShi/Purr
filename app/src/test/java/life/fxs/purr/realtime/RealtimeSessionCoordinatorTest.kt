@@ -88,6 +88,22 @@ class RealtimeSessionCoordinatorTest {
     }
 
     @Test
+    fun `background call restores a stopped socket without idle polling`() = runTest {
+        foreground.value = false
+        auth.value = session()
+        call.value = callSession()
+        coordinator().start()
+        runCurrent()
+        running.value = false
+        runCurrent()
+        advanceTimeBy(grace * 2)
+        runCurrent()
+        verify(exactly = 2) { startRealtime.invoke() }
+        verify(exactly = 0) { stopRealtime.invoke() }
+        coVerify(exactly = 0) { refreshActiveCall.invoke() }
+    }
+
+    @Test
     fun `background stops polling immediately and drops socket after grace`() = runTest {
         val coordinator = coordinator()
         auth.value = session()

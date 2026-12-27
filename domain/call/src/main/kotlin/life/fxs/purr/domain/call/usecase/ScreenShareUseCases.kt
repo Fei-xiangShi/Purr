@@ -26,5 +26,6 @@ class RefreshScreenShareUseCase @Inject constructor(
 class StopScreenShareUseCase @Inject constructor(
     private val repository: ScreenShareRepository,
 ) {
-    suspend operator fun invoke(callId: String) = repository.stop(callId)
+    suspend operator fun invoke(callId: String, expectedShareId: String? = null) =
+        repository.stop(callId, expectedShareId)
 }

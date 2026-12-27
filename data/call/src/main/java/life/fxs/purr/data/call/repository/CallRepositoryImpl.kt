@@ -38,11 +38,11 @@ import life.fxs.purr.core.network.httpStatusCode
 import life.fxs.purr.core.model.AudioRoute
 import life.fxs.purr.core.model.SystemCallInterruptionRequest
 import life.fxs.purr.core.model.SystemCallInterruptionResult
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetry
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetryOperation
-import life.fxs.purr.core.media.telemetry.CallInterruptionTransitionContext
-import life.fxs.purr.core.media.telemetry.CallInterruptionTransitionPhase
-import life.fxs.purr.core.media.telemetry.NoOpCallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetryOperation
+import life.fxs.purr.core.common.telemetry.CallInterruptionTransitionContext
+import life.fxs.purr.core.common.telemetry.CallInterruptionTransitionPhase
+import life.fxs.purr.core.common.telemetry.NoOpCallInterruptionTelemetry
 import life.fxs.purr.core.network.api.PurrCallApi
 import life.fxs.purr.data.call.mapper.toCallTiming
 import life.fxs.purr.data.call.mapper.toRecordingState

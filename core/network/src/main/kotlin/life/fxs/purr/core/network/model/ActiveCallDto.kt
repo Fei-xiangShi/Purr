@@ -9,6 +9,7 @@ data class ActiveCallDto(
     val callerUserId: String,
     val isIncoming: Boolean,
     val startedAtEpochMillis: Long,
+    val callState: String? = null,
 )
 
 @Serializable

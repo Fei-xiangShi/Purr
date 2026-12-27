@@ -4,6 +4,8 @@ import android.content.Context;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -25,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import life.fxs.purr.core.media.screenshare.ScreenShareBitrateController;
 import life.fxs.purr.core.media.screenshare.ScreenShareBitrateDecision;
 import life.fxs.purr.core.media.screenshare.ScreenSharePublishRequest;
+import life.fxs.purr.core.media.screenshare.ScreenShareQuality;
 import life.fxs.purr.core.media.screenshare.ScreenShareVideoSize;
 import life.fxs.purr.core.media.screenshare.ScreenShareFailureCode;
 import life.fxs.purr.core.media.screenshare.ScreenShareFailureException;
@@ -43,7 +46,7 @@ public final class RootEncoderWhipScreenPublisher {
         void onCleanupFailed(@NonNull ScreenSharePublishRequest request);
         void onQuality(@NonNull ScreenSharePublishRequest request, int width, int height,
                 double fps, long bitrate, int targetBitrate, int queued, int capacity,
-                long videoDrops, long audioDrops);
+                long videoDrops, long audioDrops, @NonNull String codec);
     }
 
     /** Fresh publish credentials for the same share, requested before a retry. */
@@ -76,7 +79,9 @@ public final class RootEncoderWhipScreenPublisher {
     private static final int AUDIO_SAMPLE_RATE = 48_000;
     private static final int AUDIO_BITRATE = 128_000;
     /** Delay before each bounded recovery attempt (about 45 s in total). */
-    static final long[] RECOVERY_DELAYS_MILLIS = {1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 15_000L};
+    static final long[] RECOVERY_DELAYS_MILLIS = {
+            1_000L, 2_000L, 4_000L, 5_000L, 5_000L, 5_000L, 5_000L, 5_000L, 5_000L, 5_000L
+    };
     private static final long TOKEN_REFRESH_MARGIN_MILLIS = 60_000L;
     private static final long ATTEMPT_TIMEOUT_MILLIS = 25_000L;
 
@@ -97,12 +102,14 @@ public final class RootEncoderWhipScreenPublisher {
     private long tokenExpiresAtEpochMillis;
     private ScreenShareBitrateController bitrateController;
     private ScheduledExecutorService transportMonitor;
+    private Network handshakeNetwork;
     private int appliedBitrate;
     private long transportGeneration;
     private volatile double encodedFps = Double.NaN;
     private volatile long sentBitrate = -1L;
     private long lastQualityAt;
     private ScreenShareVideoSize videoSize;
+    private String codecLabel;
     private volatile boolean stopping;
 
     public RootEncoderWhipScreenPublisher(
@@ -138,11 +145,12 @@ public final class RootEncoderWhipScreenPublisher {
                 context.getResources().getDisplayMetrics().widthPixels,
                 context.getResources().getDisplayMetrics().heightPixels
         );
-        requireSupportedVideo(size);
+        Encoder encoder = selectVideoEncoder(size);
+        codecLabel = encoder.label;
         videoSize = size;
         stream.setFpsListener(fps -> encodedFps = fps);
-        stream.setVideoCodec(VideoCodec.H265);
-        stream.forceCodecType(CodecUtil.CodecType.HARDWARE, CodecUtil.CodecType.FIRST_COMPATIBLE_FOUND);
+        stream.setVideoCodec(encoder.codec);
+        stream.forceCodecType(encoder.type, CodecUtil.CodecType.FIRST_COMPATIBLE_FOUND);
         stream.setAudioCodec(AudioCodec.OPUS);
         // This is an idle-screen keepalive, not the capture FPS limiter. Real screen
         // updates still run at the selected 30/60 fps without re-encoding 60 duplicates.
@@ -165,7 +173,7 @@ public final class RootEncoderWhipScreenPublisher {
                 request.getQuality().getFramesPerSecond(),
                 I_FRAME_INTERVAL_SECONDS,
                 0,
-                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+                encoder.profile,
                 -1
         );
         boolean audioPrepared = stream.prepareAudio(
@@ -176,7 +184,7 @@ public final class RootEncoderWhipScreenPublisher {
                 false
         );
         if (!videoPrepared || !audioPrepared) {
-            throw new IllegalStateException("设备无法以所选画质初始化 H.265 硬件编码器或系统音频，请降低画质后重试");
+            throw new IllegalStateException("设备无法初始化 " + codecLabel + " 编码器或系统音频，请降低画质后重试");
         }
         stream.startStream(request.getWhipUrl());
     }
@@ -224,7 +232,7 @@ public final class RootEncoderWhipScreenPublisher {
                 listener.onQuality(request, videoSize.getWidth(), videoSize.getHeight(), encodedFps,
                         sentBitrate, appliedBitrate, stream.getStreamClient().getItemsInCache(),
                         stream.getStreamClient().getCacheSize(), stream.getStreamClient().getDroppedVideoFrames(),
-                        stream.getStreamClient().getDroppedAudioFrames());
+                        stream.getStreamClient().getDroppedAudioFrames(), codecLabel);
             }
         } catch (RuntimeException error) {
             // Sampling must not kill the publisher, and no credentials/SDP enter logs.
@@ -239,36 +247,81 @@ public final class RootEncoderWhipScreenPublisher {
         bitrateController = null;
     }
 
-    private void requireSupportedVideo(ScreenShareVideoSize size) {
-        // Use RootEncoder's exact ordering: it selects the first hardware codec with
-        // surface input. Finding a different capable encoder would give a false pass.
-        for (MediaCodecInfo codec : CodecUtil.getAllHardwareEncoders(MediaFormat.MIMETYPE_VIDEO_HEVC, true)) {
-            MediaCodecInfo.CodecCapabilities capabilities = CodecUtil.getCapabilities(codec, MediaFormat.MIMETYPE_VIDEO_HEVC);
+    private enum Encoder {
+        HEVC(VideoCodec.H265, CodecUtil.CodecType.HARDWARE, "H.265 硬件"),
+        AVC(VideoCodec.H264, CodecUtil.CodecType.HARDWARE, "H.264 硬件"),
+        SOFTWARE_AVC(VideoCodec.H264, CodecUtil.CodecType.SOFTWARE, "H.264 软件");
+
+        final VideoCodec codec;
+        final CodecUtil.CodecType type;
+        final String label;
+        final String mime;
+        final int profile;
+
+        Encoder(VideoCodec codec, CodecUtil.CodecType type, String label) {
+            this.codec = codec;
+            this.type = type;
+            this.label = label;
+            this.mime = codec == VideoCodec.H265 ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
+            this.profile = codec == VideoCodec.H265 ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                    : MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline;
+        }
+    }
+
+    private Encoder selectVideoEncoder(ScreenShareVideoSize size) {
+        for (Encoder encoder : Encoder.values()) {
+            if (encoder != Encoder.HEVC && request.getQuality() != ScreenShareQuality.HD30) continue;
+            if (supportsVideo(size, encoder)) return encoder;
+        }
+        String advice = request.getQuality() == ScreenShareQuality.HD30
+                ? "请改用 OBS 推流" : "请尝试 720P/30fps 兼容模式";
+        throw new ScreenShareFailureException(ScreenShareFailureCode.UnsupportedCodec,
+                "设备不支持 " + request.getQuality().getLabel() + " 编码，" + advice);
+    }
+
+    private boolean supportsVideo(ScreenShareVideoSize size, Encoder encoder) {
+        java.util.List<MediaCodecInfo> codecs = encoder.type == CodecUtil.CodecType.HARDWARE
+                ? CodecUtil.getAllHardwareEncoders(encoder.mime, true)
+                : CodecUtil.getAllSoftwareEncoders(encoder.mime, true);
+        for (MediaCodecInfo codec : codecs) {
+            MediaCodecInfo.CodecCapabilities capabilities = CodecUtil.getCapabilities(codec, encoder.mime);
             if (capabilities == null || capabilities.colorFormats == null) continue;
             boolean surfaceInput = false;
             for (int color : capabilities.colorFormats) {
                 if (color == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surfaceInput = true;
             }
             if (!surfaceInput) continue;
-            boolean mainProfile = false;
+            boolean profileSupported = false;
             for (MediaCodecInfo.CodecProfileLevel profile : capabilities.profileLevels) {
-                if (profile.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain) mainProfile = true;
+                if (profile.profile == encoder.profile) profileSupported = true;
             }
             MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
-            if (codec.isHardwareAccelerated() && !codec.isSoftwareOnly() && mainProfile && video != null &&
+            if (profileSupported && video != null &&
                     video.areSizeAndRateSupported(size.getWidth(), size.getHeight(), request.getQuality().getFramesPerSecond()) &&
                     video.getBitrateRange().contains(request.getQuality().getBitrate())) {
-                Log.d(TAG, "hardware_encoder=" + codec.getName() + " codec=H265");
-                return;
+                Log.d(TAG, "encoder=" + codec.getName() + " codec=" + encoder.codec);
+                return true;
             }
             break;
         }
-        throw new ScreenShareFailureException(ScreenShareFailureCode.UnsupportedCodec, "设备不支持 " + request.getQuality().getLabel()
-                + " H.265 硬件编码，请降低画质或使用支持 HEVC 硬件编码的设备");
+        return false;
     }
 
     public synchronized void stop() {
         stopInternal(false);
+    }
+
+    private Network defaultNetwork() {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        return manager == null ? null : manager.getActiveNetwork();
+    }
+
+    public synchronized void checkDefaultNetwork() {
+        if (stopping || transportMonitor == null || handshakeNetwork == null) return;
+        Network current = defaultNetwork();
+        if (current != null && !current.equals(handshakeNetwork)) {
+            handleConnectionLost("WHIP default network changed");
+        }
     }
 
     private synchronized void stopInternal(boolean projectionRevoked) {
@@ -283,13 +336,22 @@ public final class RootEncoderWhipScreenPublisher {
     }
 
     private final class PublisherConnectChecker implements ConnectChecker {
-        @Override public void onConnectionStarted(@NonNull String url) { }
+        @Override public void onConnectionStarted(@NonNull String url) {
+            synchronized (RootEncoderWhipScreenPublisher.this) {
+                if (stopping) return;
+                handshakeNetwork = defaultNetwork();
+                if (attemptInFlight) stream.requestKeyframe();
+            }
+        }
 
         @Override public void onConnectionSuccess() {
             synchronized (RootEncoderWhipScreenPublisher.this) {
                 if (stopping) return;
                 resetRecovery();
+                stream.requestKeyframe();
                 startTransportMonitor();
+                checkDefaultNetwork();
+                if (recoveryScheduled) return;
                 listener.onLive(request);
             }
         }

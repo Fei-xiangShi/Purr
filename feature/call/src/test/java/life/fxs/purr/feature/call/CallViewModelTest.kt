@@ -103,7 +103,7 @@ class CallViewModelTest {
         coEvery { disconnectCallUseCase.invoke(any()) } returns AppResult.Success(Unit)
         coEvery { cancelCallPreparationUseCase.invoke() } returns Unit
         every { observeScreenShareUseCase.invoke(any()) } returns screenShareFlow
-        coEvery { stopScreenShareUseCase.invoke(any()) } returns AppResult.Success(null)
+        coEvery { stopScreenShareUseCase.invoke(any(), any()) } returns AppResult.Success(null)
         every { screenSharePublisherController.status } returns publisherStatusFlow
         every { screenSharePublisherController.prepare(any()) } just Runs
         every { screenSharePublisherController.start(any(), any()) } just Runs
@@ -144,7 +144,8 @@ class CallViewModelTest {
         assertThat(viewModel.state.value.screenShare.obsSetupVisible).isFalse()
         verify(exactly = 0) { screenSharePublisherController.prepare(any()) }
         coVerify(exactly = 1) { createScreenShareUseCase.invoke(any(), any()) }
-        coVerify(exactly = 2) { stopScreenShareUseCase.invoke("call-1") }
+        coVerify(exactly = 1) { stopScreenShareUseCase.invoke("call-1", null) }
+        coVerify(exactly = 1) { stopScreenShareUseCase.invoke("call-1", "share-1") }
     }
 
     @Test
@@ -920,10 +921,10 @@ class CallViewModelTest {
             assertThat(awaitItem()).isEqualTo(
                 CallEffect.ShowMessage("未授予屏幕录制权限，语音通话不受影响"),
             )
-            verify(exactly = 2) {
+            verify(exactly = 1) {
                 screenSharePublisherController.permissionDenied(match { it.shareId == "share-1" })
             }
-            coVerify(exactly = 1) { stopScreenShareUseCase.invoke("call-1") }
+            coVerify(exactly = 0) { stopScreenShareUseCase.invoke(any(), any()) }
             coVerify(exactly = 0) { disconnectCallUseCase.invoke(any()) }
             assertThat(viewModel.state.value.screenState).isEqualTo(CallScreenState.Active)
             expectNoEvents()
@@ -1172,6 +1173,37 @@ class CallViewModelTest {
     }
 
     @Test
+    fun `short lived token rotation leaves playback intact and manual retry uses the latest token`() = runTest(dispatcher) {
+        sessionFlow.value = sampleSession(
+            connectionState = CallConnectionState.Connected,
+            localAudioState = LocalAudioState.Enabled,
+            recordingState = RecordingState.NotRecording,
+        )
+        val started = mutableListOf<WhepPlaybackRequest>()
+        every { whepPlaybackController.start(capture(started)) } just Runs
+        val viewModel = createViewModel()
+        viewModel.onIntent(CallIntent.OpenExistingCall("pair-1", "call-1", direction = CallDirection.Outgoing))
+        runCurrent()
+        val endpoint = ScreenShareMediaEndpoint("https://media.test/whep", "first", System.currentTimeMillis() + 15_000L)
+        val share = sampleScreenShare(
+            source = ScreenShareSource.Mobile, status = ScreenShareStatus.Live, publishing = null, playback = endpoint,
+        )
+        screenShareFlow.value = ScreenShareSnapshot(callId = "call-1", session = share, isOwnedByCurrentUser = false)
+        runCurrent()
+        whepStatusFlow.value = WhepPlaybackStatus.Live(started.single())
+        runCurrent()
+        val rotated = endpoint.copy(bearerToken = "second", expiresAtEpochMillis = endpoint.expiresAtEpochMillis + 2_000L)
+        screenShareFlow.value = screenShareFlow.value.copy(session = share.copy(playback = rotated))
+        runCurrent()
+        assertThat(started).hasSize(1)
+        whepStatusFlow.value = WhepPlaybackStatus.Failed(started.single(), "failed")
+        runCurrent()
+        viewModel.onIntent(CallIntent.RetryRemoteScreenShare)
+        runCurrent()
+        assertThat(started.map { it.bearerToken }).containsExactly("first", "second").inOrder()
+    }
+
+    @Test
     fun `viewer retries live playback with newest credentials and reports one failure after exhaustion`() =
         runTest(dispatcher) {
             sessionFlow.value = sampleSession(
@@ -1202,8 +1234,13 @@ class CallViewModelTest {
 
             val delays = listOf(2_000L, 3_000L, 5_000L, 8_000L, 10_000L, 10_000L, 10_000L)
             delays.forEachIndexed { index, delayMillis ->
+                val code = when (index) {
+                    0 -> ScreenShareFailureCode.NetworkUnavailable
+                    1 -> ScreenShareFailureCode.ConnectTimeout
+                    else -> ScreenShareFailureCode.IceConnection
+                }
                 whepStatusFlow.value = WhepPlaybackStatus.Failed(
-                    started.last(), "ICE failed", ScreenShareFailureCode.IceConnection,
+                    started.last(), "network failed", code,
                 )
                 runCurrent()
                 assertThat(viewModel.state.value.screenShare.remoteState).isEqualTo(RemoteScreenShareUiState.Buffering)
@@ -1342,7 +1379,7 @@ class CallViewModelTest {
 
         verify(exactly = 1) { screenSharePublisherController.stop("call-1") }
         verify(exactly = 1) { whepPlaybackController.stop("share-1") }
-        coVerify(exactly = 1) { stopScreenShareUseCase.invoke("call-1") }
+        coVerify(exactly = 1) { stopScreenShareUseCase.invoke("call-1", "share-1") }
         coVerify(exactly = 1) { disconnectCallUseCase.invoke("call-1") }
         assertThat(viewModel.state.value.screenState).isEqualTo(CallScreenState.Ended)
     }

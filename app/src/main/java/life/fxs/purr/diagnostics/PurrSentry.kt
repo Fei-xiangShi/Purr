@@ -11,11 +11,11 @@ import io.sentry.SpanStatus
 import io.sentry.android.core.SentryAndroid
 import java.security.MessageDigest
 import life.fxs.purr.BuildConfig
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetry
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetryOperation
-import life.fxs.purr.core.media.telemetry.CallInterruptionTransitionContext
-import life.fxs.purr.core.media.telemetry.CallInterruptionTransitionPhase
-import life.fxs.purr.core.media.telemetry.NoOpCallInterruptionTelemetryOperation
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetryOperation
+import life.fxs.purr.core.common.telemetry.CallInterruptionTransitionContext
+import life.fxs.purr.core.common.telemetry.CallInterruptionTransitionPhase
+import life.fxs.purr.core.common.telemetry.NoOpCallInterruptionTelemetryOperation
 import life.fxs.purr.core.media.screenshare.ScreenShareFailureReporter
 import life.fxs.purr.core.media.screenshare.ScreenShareFailureCode
 

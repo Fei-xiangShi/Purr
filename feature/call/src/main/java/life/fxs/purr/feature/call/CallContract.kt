@@ -46,18 +46,19 @@ sealed interface CallIntent {
     ) : CallIntent
     data object MuteToggle : CallIntent
     data class RouteSelect(val route: AudioRoute) : CallIntent
-    data object OpenScreenSharePicker : CallIntent
-    data object DismissScreenSharePicker : CallIntent
-    data class SelectPublishQuality(val quality: ScreenShareQuality) : CallIntent
-    data object StartMobileScreenShare : CallIntent
-    data object StartObsScreenShare : CallIntent
+    sealed interface ScreenShare : CallIntent
+    data object OpenScreenSharePicker : ScreenShare
+    data object DismissScreenSharePicker : ScreenShare
+    data class SelectPublishQuality(val quality: ScreenShareQuality) : ScreenShare
+    data object StartMobileScreenShare : ScreenShare
+    data object StartObsScreenShare : ScreenShare
     data class ScreenCapturePermissionResult(
         val resultCode: Int,
         val data: Intent?,
-    ) : CallIntent
-    data object RetryRemoteScreenShare : CallIntent
-    data object StopScreenShare : CallIntent
-    data object DismissObsSetup : CallIntent
+    ) : ScreenShare
+    data object RetryRemoteScreenShare : ScreenShare
+    data object StopScreenShare : ScreenShare
+    data object DismissObsSetup : ScreenShare
     data object EndCall : CallIntent
 }
 
@@ -84,6 +85,7 @@ data class CallScreenShareState(
     val isOwnedByCurrentUser: Boolean = false,
     val localState: LocalScreenShareState = LocalScreenShareState.Idle,
     val remoteState: RemoteScreenShareUiState = RemoteScreenShareUiState.None,
+    val retryMessage: String? = null,
     val errorMessage: String? = null,
     val sourcePickerVisible: Boolean = false,
     val obsSetupVisible: Boolean = false,

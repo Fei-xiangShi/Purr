@@ -9,6 +9,22 @@ import org.junit.Test
 
 class RealtimeEventReducerTest {
     @Test
+    fun `established incoming room remains resumable without ringing again`() {
+        val restored = RealtimeState().applyRealtimeEvent(incomingEvent("snapshot").copy(callState = "active"), "user-a")
+        assertThat(restored.activeCall?.isIncoming).isTrue()
+        assertThat(restored.incomingCallCandidate).isNull()
+        assertThat(activeCall(true).copy(callState = "active").toIncomingCallOrNull()).isNull()
+        assertThat(activeCall(true).copy(callState = "waiting").toIncomingCallOrNull()).isEqualTo(incomingCall())
+    }
+
+    @Test
+    fun `late start from ended call cannot evict the new invitation`() {
+        val current = RealtimeState().applyRealtimeEvent(incomingEvent("snapshot"), "user-a")
+        val late = incomingEvent("call_started").copy(callId = "old")
+        assertThat(current.applyRealtimeEvent(late, "user-a", isEnded = { it == "old" })).isEqualTo(current)
+    }
+
+    @Test
     fun `snapshot updates presence and restores incoming call`() {
         val result = RealtimeState().applyRealtimeEvent(
             event = incomingEvent(type = "snapshot"),

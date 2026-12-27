@@ -63,7 +63,13 @@ class ScreenShareRepositoryImpl @Inject constructor(
                 val callId = failure.callId ?: return@collect
                 val shareId = failure.shareId ?: return@collect
                 val shouldStop = synchronized(autoStoppedShares) { autoStoppedShares.add(shareId) }
-                if (shouldStop) stopRemoteOnly(callId, shareId)
+                if (shouldStop) launch {
+                    for (waitMillis in listOf(0L, 1_000L, 2_000L, 4_000L)) {
+                        delay(waitMillis)
+                        val result = stopRemoteOnly(callId, shareId)
+                        if (result !is AppResult.Failure || result.error !is AppError.Network) break
+                    }
+                }
             }
         }
     }
@@ -158,17 +164,26 @@ class ScreenShareRepositoryImpl @Inject constructor(
             }
         }
 
-    override suspend fun stop(callId: String): AppResult<ScreenShareSession?> {
-        publisherController.stop(callId)
-        return stopRemoteOnly(callId, serverStates.value[callId]?.session?.shareId)
+    override suspend fun stop(callId: String, expectedShareId: String?): AppResult<ScreenShareSession?> {
+        val current = serverStates.value[callId]?.session
+        val publisher = publisherController.status.value.requestOrNull()?.takeIf { it.callId == callId }
+        val shareId = expectedShareId ?: current?.shareId ?: publisher?.shareId ?: return AppResult.Success(null)
+        if (current != null && current.shareId != shareId) return AppResult.Success(current)
+        if (publisher?.shareId == shareId) publisherController.stop(callId)
+        return stopRemoteOnly(callId, shareId)
     }
 
-    private suspend fun stopRemoteOnly(callId: String, expectedShareId: String?): AppResult<ScreenShareSession?> =
+    private suspend fun stopRemoteOnly(callId: String, expectedShareId: String): AppResult<ScreenShareSession?> =
         refreshMutex.withLock {
+            val current = serverStates.value[callId]?.session
+            if (current != null && (current.shareId != expectedShareId ||
+                    current.status !in setOf(ScreenShareStatus.Authorized, ScreenShareStatus.Live))
+            ) return@withLock AppResult.Success(current)
             when (val result = callApiResult { api.stopScreenShare(callId, expectedShareId).screenShare?.toDomain() }) {
                 is AppResult.Success -> {
-                    updateServerState(callId, result.value, null)
-                    result
+                    val merged = result.value?.preservingPublishingFrom(current)
+                    updateServerState(callId, merged, null)
+                    AppResult.Success(merged)
                 }
                 is AppResult.Failure -> {
                     updateSyncFailure(callId, result.error.toScreenShareMessage())
@@ -213,7 +228,7 @@ private fun ScreenSharePublisherStatus.toDomainLocalState(
     val matchesShare = requestOrNull()?.shareId?.let { it == session?.shareId }
         ?: ((this as? ScreenSharePublisherStatus.Failed)?.shareId == session?.shareId)
     if (callIdOrNull() == callId && matchesShare &&
-        session?.status in setOf(ScreenShareStatus.Authorized, ScreenShareStatus.Live)
+        (this is ScreenSharePublisherStatus.Failed || session?.status in setOf(ScreenShareStatus.Authorized, ScreenShareStatus.Live))
     ) {
         return when (this) {
             is ScreenSharePublisherStatus.RequestingPermission ->

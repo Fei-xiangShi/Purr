@@ -10,5 +10,5 @@ interface ScreenShareRepository {
     fun observe(callId: String): Flow<ScreenShareSnapshot>
     suspend fun create(callId: String, source: ScreenShareSource): AppResult<ScreenShareSession>
     suspend fun refresh(callId: String): AppResult<ScreenShareSession?>
-    suspend fun stop(callId: String): AppResult<ScreenShareSession?>
+    suspend fun stop(callId: String, expectedShareId: String? = null): AppResult<ScreenShareSession?>
 }

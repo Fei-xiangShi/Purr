@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.channels.awaitClose
@@ -25,20 +24,25 @@ class AndroidNetworkAvailability @Inject constructor(
             close()
             return@callbackFlow
         }
-        val ignoredNetwork = AtomicReference<Network?>(runCatching { manager.activeNetwork }.getOrNull())
         val callback = object : ConnectivityManager.NetworkCallback() {
+            private var current = runCatching { manager.activeNetwork }.getOrNull()
+
             override fun onAvailable(network: Network) {
-                if (ignoredNetwork.compareAndSet(network, null)) return
-                ignoredNetwork.set(null)
+                if (current == network) return
+                current = network
                 trySend(Unit)
             }
 
             override fun onLost(network: Network) {
-                ignoredNetwork.compareAndSet(network, null)
+                if (current == network) current = null
             }
         }
-        runCatching { manager.registerDefaultNetworkCallback(callback) }
-            .onFailure { close(it) }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+        } catch (_: RuntimeException) {
+            close()
+            return@callbackFlow
+        }
         awaitClose { runCatching { manager.unregisterNetworkCallback(callback) } }
     }.buffer(1, BufferOverflow.DROP_OLDEST)
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import life.fxs.purr.core.common.AppResult
@@ -91,11 +92,52 @@ class ScreenShareRepositoryImplTest {
     }
 
     @Test
+    fun `late compensation cannot stop a newer share on the same call`() = runTest {
+        coEvery { api.getScreenShare("call-1") } returns ScreenShareEnvelopeDto(
+            sampleDto(status = "live").copy(shareId = "share-2"),
+        )
+        val repository = createRepository()
+        repository.refresh("call-1")
+
+        val result = repository.stop("call-1", "share-1") as AppResult.Success
+
+        assertThat(result.value?.shareId).isEqualTo("share-2")
+        io.mockk.verify(exactly = 0) { publisherController.stop(any()) }
+        coVerify(exactly = 0) { api.stopScreenShare(any(), any()) }
+    }
+
+    @Test
+    fun `leaving before share discovery never sends an unscoped stop`() = runTest {
+        val repository = createRepository()
+        repository.stop("call-1")
+        coVerify(exactly = 0) { api.stopScreenShare(any(), any()) }
+    }
+
+    @Test
+    fun `failed publisher cleanup retries transient outage with original share id`() = runTest {
+        var attempts = 0
+        coEvery { api.stopScreenShare("call-1", "share-1") } coAnswers {
+            if (++attempts == 1) throw java.io.IOException("offline")
+            ScreenShareEnvelopeDto(sampleDto(status = "stopped", publishing = null))
+        }
+        createRepository()
+        publisherStatus.value = ScreenSharePublisherStatus.Failed("call-1", "share-1", "encoder failed")
+        runCurrent()
+        assertThat(attempts).isEqualTo(1)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertThat(attempts).isEqualTo(2)
+    }
+
+    @Test
     fun `publisher failure automatically stops matching server share once`() = runTest {
+        coEvery { api.getScreenShare("call-1") } returns ScreenShareEnvelopeDto(sampleDto())
         coEvery { api.stopScreenShare("call-1", "share-1") } returns ScreenShareEnvelopeDto(
             sampleDto(status = "stopped", publishing = null),
         )
-        createRepository()
+        val repository = createRepository()
+        val snapshots = mutableListOf<life.fxs.purr.domain.call.model.ScreenShareSnapshot>()
+        backgroundScope.launch { repository.observe("call-1").collect { snapshots += it } }
         runCurrent()
 
         publisherStatus.value = ScreenSharePublisherStatus.Failed(
@@ -112,6 +154,9 @@ class ScreenShareRepositoryImplTest {
         runCurrent()
 
         coVerify(exactly = 1) { api.stopScreenShare("call-1", "share-1") }
+        assertThat(snapshots.last().localState).isEqualTo(
+            life.fxs.purr.domain.call.model.LocalScreenShareState.Failed("share-1", "encoder failed again"),
+        )
     }
 
     @Test

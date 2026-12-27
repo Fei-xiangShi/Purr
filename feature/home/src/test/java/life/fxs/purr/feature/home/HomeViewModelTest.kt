@@ -298,6 +298,7 @@ class HomeViewModelTest {
     @Test
     fun `pending incoming call blocks a new outgoing call`() = runTest(dispatcher) {
         realtimeState.value = RealtimeState(
+            activeCall = ActiveCall("incoming-1", "pair-1", true),
             incomingCallCandidate = life.fxs.purr.domain.account.model.IncomingCall(
                 callId = "incoming-1",
                 pairId = "pair-1",
@@ -308,6 +309,7 @@ class HomeViewModelTest {
         withViewModel { viewModel ->
             runCurrent()
             assertThat(viewModel.uiState.value.isCallable).isFalse()
+            assertThat(viewModel.uiState.value.activeCallTarget).isNull()
             val effect = async { viewModel.effects.first() }
             runCurrent()
             viewModel.onIntent(HomeIntent.StartCall)

@@ -74,11 +74,12 @@ class AndroidIncomingCallReminderTest {
 
     @Test
     fun `full screen intent is always set so the system can degrade it`() {
-        reminder().replace(incomingCall("call-1"))
+        reminder(canUseFullScreen = false).replace(incomingCall("call-1"))
 
         val notification = notificationManager.activeNotifications.single().notification
 
         assertThat(notification.fullScreenIntent).isNotNull()
+        assertThat(notification.flags and Notification.FLAG_HIGH_PRIORITY).isEqualTo(0)
         assertThat(notification.contentIntent).isNotNull()
         assertThat(notification.actions).hasLength(2)
     }
@@ -147,8 +148,10 @@ class AndroidIncomingCallReminderTest {
 
     private fun reminder(
         avatarLoader: CallNotificationAvatarLoader = RecordingAvatarLoader(null),
+        canUseFullScreen: Boolean = true,
     ) = AndroidIncomingCallReminder(
         context = context,
+        fullScreenIntentCapability = FullScreenIntentCapability { canUseFullScreen },
         intentFactory = IncomingCallIntentFactory(
             context = context,
             uiPendingIntentFactory = object : IncomingCallUiPendingIntentFactory {

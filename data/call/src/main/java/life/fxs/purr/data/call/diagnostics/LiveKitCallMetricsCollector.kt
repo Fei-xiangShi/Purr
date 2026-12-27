@@ -1,11 +1,16 @@
 package life.fxs.purr.data.call.diagnostics
 
 import android.os.SystemClock
-import io.livekit.android.room.Room
+import life.fxs.purr.data.call.livekit.CallRoom
+import life.fxs.purr.data.call.livekit.callPeer
 import io.livekit.android.room.track.Track
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import life.fxs.purr.data.call.audio.WEBRTC_STATS_SAMPLE_INTERVAL_MILLIS
 import life.fxs.purr.domain.call.model.AudioQualityMetrics
 import life.fxs.purr.domain.call.model.TransportQualityMetrics
 import livekit.org.webrtc.RTCStats
@@ -16,23 +21,21 @@ import kotlin.math.roundToInt
 @Singleton
 class LiveKitCallMetricsCollector @Inject constructor() {
     suspend fun collect(
-        room: Room?,
+        session: CallRoom?,
         previousSample: RtpByteSample?,
     ): LiveKitMetricsResult {
+        val room = session?.room
         val localTrack = room?.localParticipant?.audioTrackPublications
             ?.firstOrNull { (publication, _) -> publication.source == Track.Source.MICROPHONE }
             ?.second
-        val remoteParticipant = room?.remoteParticipants?.values?.firstOrNull()
+        val remoteParticipant = session?.let { it.room.callPeer(it.callId)?.value }
         val remoteTrack = remoteParticipant?.audioTrackPublications
             ?.firstOrNull { (publication, _) -> publication.source == Track.Source.MICROPHONE }
             ?.second
-        val localReport = try { localTrack?.getRTCStats() } catch (error: Exception) {
-            if (error is CancellationException) throw error
-            null
-        }
-        val remoteReport = try { remoteTrack?.getRTCStats() } catch (error: Exception) {
-            if (error is CancellationException) throw error
-            null
+        val (localReport, remoteReport) = coroutineScope {
+            val local = async { localTrack?.readStats() }
+            val remote = remoteTrack?.readStats()
+            local.await() to remote
         }
         val allStats = localReport.stats() + remoteReport.stats()
         val selectedPairIds = allStats.filter { it.type == "transport" }
@@ -63,7 +66,7 @@ class LiveKitCallMetricsCollector @Inject constructor() {
                 receiveCodec = remoteReport.codecFor(inboundStats.firstOrNull()),
             ),
             transport = TransportQualityMetrics(
-                sampledAtMillis = currentSample.capturedAtMillis.takeIf { room != null },
+                sampledAtMillis = currentSample.capturedAtMillis.takeIf { allStats.isNotEmpty() },
                 roundTripTimeMs = candidatePair.memberDouble("currentRoundTripTime")?.times(1_000.0)
                     ?: remoteInboundStats.firstDouble("roundTripTime")?.times(1_000.0),
                 uplinkBitrateKbps = currentSample.calculateBitrate(previous) { it.bytesSent },
@@ -84,6 +87,14 @@ class LiveKitCallMetricsCollector @Inject constructor() {
             sample = currentSample,
         )
     }
+}
+
+internal suspend fun Track.readStats(): RTCStatsReport? = try {
+    withTimeoutOrNull(WEBRTC_STATS_SAMPLE_INTERVAL_MILLIS) { getRTCStats() }
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
 }
 
 data class LiveKitMetricsResult(
@@ -109,7 +120,8 @@ internal fun intervalCounterDelta(current: Double?, previous: Double?): Double? 
 private fun RTCStatsReport?.stats(type: String? = null): List<RTCStats> =
     this?.statsMap?.values?.filter { type == null || it.type == type }.orEmpty()
 
-private fun RTCStats?.memberDouble(name: String): Double? = (this?.members?.get(name) as? Number)?.toDouble()
+private fun RTCStats?.memberDouble(name: String): Double? =
+    (this?.members?.get(name) as? Number)?.toDouble()?.takeIf(Double::isFinite)
 
 private fun List<RTCStats>.firstDouble(name: String): Double? = firstNotNullOfOrNull { it.memberDouble(name) }
 

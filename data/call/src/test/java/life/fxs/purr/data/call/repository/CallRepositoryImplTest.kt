@@ -39,10 +39,10 @@ import java.io.IOException
 import life.fxs.purr.core.media.audio.AudioRouteController
 import life.fxs.purr.core.media.service.CallServiceController
 import life.fxs.purr.core.media.service.ForegroundCallServiceState
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetry
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetryOperation
-import life.fxs.purr.core.media.telemetry.CallInterruptionTransitionContext
-import life.fxs.purr.core.media.telemetry.NoOpCallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetryOperation
+import life.fxs.purr.core.common.telemetry.CallInterruptionTransitionContext
+import life.fxs.purr.core.common.telemetry.NoOpCallInterruptionTelemetry
 import life.fxs.purr.core.model.AudioRoute
 import life.fxs.purr.core.model.SystemCallInterruptionRequest
 import life.fxs.purr.core.model.SystemCallInterruptionResult

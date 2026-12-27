@@ -272,7 +272,7 @@ class RealLiveKitCallDataSource @Inject constructor(
         try {
             val createdRoom = roomFactory.create()
             room = createdRoom
-            roomStateProvider.update(createdRoom)
+            roomStateProvider.update(CallRoom(command.callId, createdRoom))
             observeRoomEvents(createdRoom, mediaCall)
 
             createdRoom.connect(
@@ -322,13 +322,14 @@ class RealLiveKitCallDataSource @Inject constructor(
 
             val localIdentity = createdRoom.localParticipant.identity?.value
                 ?: throw IllegalStateException("LiveKit local identity is unavailable")
+            val peer = createdRoom.callPeer(command.callId)
             eventBus.emit(
                 MediaCallEvent.Connected(
                     callId = command.callId,
                     generation = generation,
                     localIdentity = localIdentity,
-                    remoteIdentity = createdRoom.remoteParticipants.keys.firstOrNull()?.value,
-                    remoteParticipantConnected = createdRoom.remoteParticipants.isNotEmpty(),
+                    remoteIdentity = peer?.key?.value,
+                    remoteParticipantConnected = peer != null,
                 ),
             )
             mediaCall.established = true
@@ -754,9 +755,9 @@ class RealLiveKitCallDataSource @Inject constructor(
                         )
                         val direction = if (event.participant is LocalParticipant) {
                             NetworkQualityDirection.Uplink
-                        } else {
+                        } else if (event.participant === activeRoom.callPeer(mediaCall.callId)?.value) {
                             NetworkQualityDirection.Downlink
-                        }
+                        } else return@collect
                         publishNetworkQuality(activeRoom, mediaCall, direction, event.quality)
                     }
 
@@ -830,12 +831,13 @@ class RealLiveKitCallDataSource @Inject constructor(
             ensureAttributePublisherLocked(activeRoom, mediaCall, force = true)
             publishRemoteInterruptionSnapshotLocked(activeRoom, mediaCall)
             reattachRemoteAudioLevel(activeRoom)
+            val peer = activeRoom.callPeer(mediaCall.callId)
             eventBus.emit(
                 MediaCallEvent.Reconnected(
                     callId = mediaCall.callId,
                     generation = mediaCall.generation,
-                    remoteIdentity = activeRoom.remoteParticipants.keys.firstOrNull()?.value,
-                    remoteParticipantConnected = activeRoom.remoteParticipants.isNotEmpty(),
+                    remoteIdentity = peer?.key?.value,
+                    remoteParticipantConnected = peer != null,
                 ),
             )
         }
@@ -876,7 +878,7 @@ class RealLiveKitCallDataSource @Inject constructor(
         activeRoom: Room,
         mediaCall: ActiveMediaCall,
     ) {
-        val participant = activeRoom.remoteParticipants.values.firstOrNull()
+        val participant = activeRoom.callPeer(mediaCall.callId)?.value
         if (participant == null) {
             val previous = mediaCall.remoteInterruptionCursor ?: return
             mediaCall.remoteInterruptionCursor = null
@@ -972,12 +974,13 @@ class RealLiveKitCallDataSource @Inject constructor(
     ) {
         lifecycleMutex.withLock {
             if (!isCurrent(activeRoom, mediaCall.generation)) return@withLock
+            val peer = activeRoom.callPeer(mediaCall.callId)
             eventBus.emit(
                 MediaCallEvent.ParticipantChanged(
                     callId = mediaCall.callId,
                     generation = mediaCall.generation,
-                    remoteIdentity = activeRoom.remoteParticipants.keys.firstOrNull()?.value,
-                    remoteParticipantConnected = activeRoom.remoteParticipants.isNotEmpty(),
+                    remoteIdentity = peer?.key?.value,
+                    remoteParticipantConnected = peer != null,
                 ),
             )
         }
@@ -1097,14 +1100,10 @@ class RealLiveKitCallDataSource @Inject constructor(
     }
 
     private fun attachRemoteAudioLevel(activeRoom: Room) {
-        val remoteTrack = activeRoom.remoteParticipants.values
-            .asSequence()
-            .mapNotNull { participant ->
-                participant.audioTrackPublications
-                    .firstOrNull { (publication, _) -> publication.source == Track.Source.MICROPHONE }
-                    ?.second as? RemoteAudioTrack
-            }
-            .firstOrNull()
+        val callId = activeCall.get()?.callId ?: return
+        val remoteTrack = activeRoom.callPeer(callId)?.value?.audioTrackPublications
+            ?.firstOrNull { (publication, _) -> publication.source == Track.Source.MICROPHONE }
+            ?.second as? RemoteAudioTrack
         if (remoteTrack == null) {
             detachRemoteAudioLevel()
         } else {

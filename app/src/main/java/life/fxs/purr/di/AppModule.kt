@@ -11,7 +11,7 @@ import android.util.Log
 import life.fxs.purr.BuildConfig
 import life.fxs.purr.config.AppConfig
 import life.fxs.purr.core.common.PurrLogger
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetry
 import life.fxs.purr.diagnostics.PurrSentry
 import life.fxs.purr.core.network.api.PurrAuthApi
 import life.fxs.purr.core.network.api.PurrAccountApi

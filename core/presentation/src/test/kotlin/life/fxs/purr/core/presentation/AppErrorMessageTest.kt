@@ -7,6 +7,15 @@ import org.junit.Test
 
 class AppErrorMessageTest {
     @Test
+    fun `call errors separate internal state descriptions from user messages`() {
+        val fallback = "无法接通电话"
+        assertThat(AppError.Validation("Call media unavailable").toCallUserMessage(fallback)).isEqualTo(fallback)
+        assertThat(AppError.Unexpected().toCallUserMessage(fallback)).isEqualTo(fallback)
+        assertThat(AppError.Validation("对方已挂断").toCallUserMessage(fallback)).isEqualTo("对方已挂断")
+        assertThat(AppError.Network().toCallUserMessage(fallback)).isEqualTo(AppError.Network().toUserMessage())
+    }
+
+    @Test
     fun `passes through server authored messages`() {
         assertThat(AppError.Unauthorized("expired").toUserMessage()).isEqualTo("expired")
         assertThat(AppError.Validation("invalid").toUserMessage()).isEqualTo("invalid")

@@ -36,8 +36,8 @@ import life.fxs.purr.core.media.telecom.SystemCallController
 import life.fxs.purr.core.media.telecom.SystemCallDescriptor
 import life.fxs.purr.core.media.telecom.SystemCallEvent
 import life.fxs.purr.core.media.telecom.SystemCallInterruptionDispatcher
-import life.fxs.purr.core.media.telemetry.CallInterruptionTelemetry
-import life.fxs.purr.core.media.telemetry.NoOpCallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.CallInterruptionTelemetry
+import life.fxs.purr.core.common.telemetry.NoOpCallInterruptionTelemetry
 import life.fxs.purr.core.model.AudioRoute
 import life.fxs.purr.core.model.CallDirection
 import life.fxs.purr.core.model.SystemCallInterruptionRequest

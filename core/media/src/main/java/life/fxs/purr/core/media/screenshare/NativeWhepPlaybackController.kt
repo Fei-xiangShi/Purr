@@ -21,7 +21,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.AudioTrack
 import livekit.org.webrtc.DataChannel
-import livekit.org.webrtc.HardwareVideoDecoderFactory
+import livekit.org.webrtc.DefaultVideoDecoderFactory
 import livekit.org.webrtc.DefaultVideoEncoderFactory
 import livekit.org.webrtc.EglBase
 import livekit.org.webrtc.IceCandidate
@@ -51,41 +51,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-
-data class WhepPlaybackRequest(
-    val callId: String,
-    val shareId: String,
-    val url: String,
-    val bearerToken: String,
-    val expiresAtEpochMillis: Long,
-)
-
-sealed interface WhepPlaybackStatus {
-    data object Idle : WhepPlaybackStatus
-    data class Connecting(val request: WhepPlaybackRequest) : WhepPlaybackStatus
-    data class Buffering(val request: WhepPlaybackRequest) : WhepPlaybackStatus
-    data class Live(val request: WhepPlaybackRequest, val width: Int = 0, val height: Int = 0) : WhepPlaybackStatus
-    data class Failed(
-        val request: WhepPlaybackRequest,
-        val message: String,
-        val code: ScreenShareFailureCode = ScreenShareFailureCode.Playback,
-    ) : WhepPlaybackStatus
-    data class Stopped(val shareId: String?) : WhepPlaybackStatus
-}
-
-interface WhepPlaybackController {
-    val status: StateFlow<WhepPlaybackStatus>
-    fun start(request: WhepPlaybackRequest)
-    fun stop(shareId: String? = null)
-
-    /**
-     * Records a final playback failure. Failed statuses are not reported by the controller
-     * itself so the owner of the retry policy can report once after retries are exhausted.
-     */
-    fun reportFailure(request: WhepPlaybackRequest, code: ScreenShareFailureCode)
-    fun createVideoRenderer(context: Context): View
-    fun releaseVideoRenderer(view: View)
-}
 
 class NativeWhepPlaybackController(
     context: Context,
@@ -194,8 +159,9 @@ private class NativeWhepSession(
 
         logStage("offer_create_start")
         val offer = connection.createOfferAwait()
-        if (!offer.description.contains(" H265/90000", ignoreCase = true)) throw ScreenShareFailureException(
-            ScreenShareFailureCode.UnsupportedCodec, "当前设备无法协商 H.265 硬件解码，语音通话仍然可用")
+        if (!offer.description.contains(" H265/90000", true) &&
+            !offer.description.contains(" H264/90000", true)
+        ) throw ScreenShareFailureException(ScreenShareFailureCode.UnsupportedCodec, "当前设备无法协商直播解码，语音通话仍然可用")
         logStage("offer_create_complete")
         connection.setLocalDescriptionAwait(offer)
         logStage("local_description_set")
@@ -224,9 +190,6 @@ private class NativeWhepSession(
         logStage("remote_description_set")
         withTimeout(CONNECTION_TIMEOUT_MILLIS) { connectionReady.await() }
         logStage("peer_connection_ready")
-        if (withTimeoutOrNull(CONNECTION_TIMEOUT_MILLIS) { firstFrame.await(); true } != true) {
-            throw ScreenShareFailureException(ScreenShareFailureCode.FirstFrameTimeout, "媒体已连接但没有收到可解码画面")
-        }
         metricsJob = scope.launch(Dispatchers.IO) {
             val collector = WhepQualityCollector()
             while (isActive && !closed.get()) {
@@ -246,16 +209,17 @@ private class NativeWhepSession(
                 delay(1_000L)
             }
         }
+        if (withTimeoutOrNull(CONNECTION_TIMEOUT_MILLIS) { firstFrame.await(); true } != true) {
+            throw ScreenShareFailureException(ScreenShareFailureCode.FirstFrameTimeout, "媒体已连接但没有收到可解码画面")
+        }
     }
 
     private fun createPeerConnection(iceServers: List<PeerConnection.IceServer>) {
-        val videoDecoderFactory = HevcHardwareDecoderFactory(
-            HardwareVideoDecoderFactory(eglContext) { codec ->
-                codec.isHardwareAccelerated && !codec.isSoftwareOnly
-            },
+        val videoDecoderFactory = ScreenShareDecoderFactory(
+            DefaultVideoDecoderFactory(eglContext),
         )
         if (videoDecoderFactory.supportedCodecs.isEmpty()) throw ScreenShareFailureException(
-            ScreenShareFailureCode.UnsupportedCodec, "当前设备不支持 H.265 硬件解码，无法观看直播；语音通话仍然可用")
+            ScreenShareFailureCode.UnsupportedCodec, "当前设备不支持此直播所需的解码格式，语音通话仍然可用")
         val mediaAudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)

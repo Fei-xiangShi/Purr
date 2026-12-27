@@ -29,13 +29,11 @@ class CallMediaEventReducer @Inject constructor() {
                 ),
                 connectionState = CallConnectionState.Connected,
                 localAudioState = LocalAudioState.Enabled,
-                uiSnapshot = session.uiSnapshot.copy(
-                    remoteParticipantConnected = event.remoteParticipantConnected,
-                ),
-            )
+            ).withPeerPresence(event.remoteParticipantConnected)
 
             is MediaCallEvent.Reconnecting -> session.copy(
                 connectionState = CallConnectionState.Reconnecting,
+                uiSnapshot = session.uiSnapshot.copy(networkQuality = NetworkQuality()),
             )
 
             is MediaCallEvent.Reconnected -> session.copy(
@@ -43,23 +41,13 @@ class CallMediaEventReducer @Inject constructor() {
                     remote = event.remoteIdentity,
                 ),
                 connectionState = CallConnectionState.Connected,
-                uiSnapshot = session.uiSnapshot.copy(
-                    remoteParticipantConnected = event.remoteParticipantConnected,
-                ),
-            )
+            ).withPeerPresence(event.remoteParticipantConnected)
 
             is MediaCallEvent.ParticipantChanged -> session.copy(
-                interruptionState = session.interruptionState.copy(
-                    remote = session.interruptionState.remote.takeIf { event.remoteParticipantConnected }
-                        ?: RemoteCallInterruption.None,
-                ),
                 participantIdentity = session.participantIdentity.copy(
                     remote = event.remoteIdentity,
                 ),
-                uiSnapshot = session.uiSnapshot.copy(
-                    remoteParticipantConnected = event.remoteParticipantConnected,
-                ),
-            )
+            ).withPeerPresence(event.remoteParticipantConnected)
 
             is MediaCallEvent.AudioStateChanged -> session.copy(
                 localAudioState = if (event.muted) {
@@ -104,4 +92,12 @@ class CallMediaEventReducer @Inject constructor() {
             -> null
         }
     }
+
+    private fun CallSession.withPeerPresence(present: Boolean): CallSession = copy(
+        interruptionState = if (present) interruptionState else interruptionState.copy(remote = RemoteCallInterruption.None),
+        uiSnapshot = uiSnapshot.copy(
+            remoteParticipantConnected = present,
+            networkQuality = if (present) uiSnapshot.networkQuality else uiSnapshot.networkQuality.copy(downlinkScore = null),
+        ),
+    )
 }

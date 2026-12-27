@@ -10,6 +10,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import life.fxs.purr.core.common.AppError
 import life.fxs.purr.core.common.AppResult
 import life.fxs.purr.domain.incomingcall.IncomingCallRecoveryResult
 import life.fxs.purr.domain.incomingcall.RecoverIncomingCallUseCase
@@ -21,13 +22,13 @@ class IncomingCallWakeWorker @AssistedInject constructor(
     private val recoverIncomingCall: RecoverIncomingCallUseCase,
 ) : CoroutineWorker(appContext, workerParameters) {
     override suspend fun doWork(): Result {
-        val callId = inputData.getString(KEY_CALL_ID)?.takeIf(::isValidCallId)
+        inputData.getString(KEY_CALL_ID)?.takeIf(::isValidCallId)
             ?: return Result.failure()
         return when (val recovered = recoverIncomingCall()) {
             IncomingCallRecoveryResult.NoAuthenticatedSession -> Result.success()
-            is IncomingCallRecoveryResult.Refreshed -> when (recovered.result) {
+            is IncomingCallRecoveryResult.Refreshed -> when (val result = recovered.result) {
                 is AppResult.Success -> Result.success()
-                is AppResult.Failure -> Result.retry()
+                is AppResult.Failure -> if (shouldRetry(result.error, runAttemptCount)) Result.retry() else Result.failure()
             }
         }
     }
@@ -52,6 +53,9 @@ class IncomingCallWakeWorker @AssistedInject constructor(
     }
 
     companion object {
+        internal fun shouldRetry(error: AppError, attempt: Int): Boolean =
+            attempt < 2 && error !is AppError.Unauthorized && error !is AppError.Validation
+
         const val KEY_CALL_ID = "call_id"
         internal const val WAKE_CHANNEL_ID = "purr_incoming_call_wake"
         internal const val WAKE_NOTIFICATION_ID = 1003

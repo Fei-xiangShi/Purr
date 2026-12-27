@@ -14,4 +14,5 @@ data class RealtimeEventDto(
     val screenShareStatus: String? = null,
     val screenShareSource: String? = null,
     val screenShareOwnerUserId: String? = null,
+    val callState: String? = null,
 )

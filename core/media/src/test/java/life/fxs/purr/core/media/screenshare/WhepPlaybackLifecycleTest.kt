@@ -117,6 +117,32 @@ class WhepPlaybackLifecycleTest {
         lifecycle.stop(null)
     }
 
+    @Test fun `network failure is retryable without exposing transport details`() = runTest {
+        val lifecycle = WhepPlaybackLifecycle(backgroundScope) { _, _ -> throw java.io.IOException("private endpoint") }
+        lifecycle.start(request("offline"))
+        runCurrent()
+        val failure = lifecycle.status.value as WhepPlaybackStatus.Failed
+        assertThat(failure.code).isEqualTo(ScreenShareFailureCode.NetworkUnavailable)
+        assertThat(failure.message).doesNotContain("private endpoint")
+    }
+
+    @Test fun `isolated keyframes cannot keep buffering alive forever`() = runTest {
+        lateinit var session: FakeSession
+        val lifecycle = WhepPlaybackLifecycle(backgroundScope, clock = { testScheduler.currentTime }) { _, listener ->
+            FakeSession(listener).also { session = it }
+        }
+        lifecycle.start(request("sparse"))
+        runCurrent()
+        repeat(10) {
+            session.listener.onFrame(1280, 720)
+            advanceTimeBy(2_000)
+        }
+        runCurrent()
+        assertThat((lifecycle.status.value as WhepPlaybackStatus.Failed).code)
+            .isEqualTo(ScreenShareFailureCode.PlaybackStalled)
+        assertThat(session.closed).isEqualTo(1)
+    }
+
     @Test fun `sustained stall fails once closes playback and cannot revive from a late frame`() = runTest {
         val reported = mutableListOf<ScreenShareFailureCode>()
         val sessions = mutableListOf<FakeSession>()
@@ -127,7 +153,9 @@ class WhepPlaybackLifecycleTest {
         lifecycle.start(request)
         runCurrent()
         sessions[0].listener.onFrame(720, 1280)
-        advanceTimeBy(20_000)
+        advanceTimeBy(7_999)
+        assertThat(lifecycle.status.value).isInstanceOf(WhepPlaybackStatus.Buffering::class.java)
+        advanceTimeBy(1)
         runCurrent()
         assertThat(lifecycle.status.value).isInstanceOf(WhepPlaybackStatus.Failed::class.java)
         assertThat((lifecycle.status.value as WhepPlaybackStatus.Failed).code)

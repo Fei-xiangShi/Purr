@@ -1,6 +1,7 @@
 package life.fxs.purr.core.media.screenshare
 
 import java.io.Closeable
+import java.io.IOException
 import android.os.SystemClock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -69,6 +70,8 @@ internal class WhepPlaybackLifecycle(
             } catch (error: CancellationException) {
                 if (error is TimeoutCancellationException) fail(attempt, "共享画面连接超时", ScreenShareFailureCode.ConnectTimeout)
                 else throw error
+            } catch (_: IOException) {
+                fail(attempt, "直播网络连接中断，请检查网络", ScreenShareFailureCode.NetworkUnavailable)
             } catch (error: Throwable) {
                 fail(attempt, error.message?.takeIf(String::isNotBlank) ?: "共享画面连接失败",
                     (error as? ScreenShareFailureException)?.code ?: ScreenShareFailureCode.Playback)
@@ -88,6 +91,7 @@ internal class WhepPlaybackLifecycle(
     @Synchronized
     private fun buffering(attempt: Attempt) {
         if (active !== attempt) return
+        if (attempt.bufferingSince == null) attempt.bufferingSince = clock()
         attempt.recoveryStartedAt = null
         mutableStatus.value = WhepPlaybackStatus.Buffering(attempt.request)
     }
@@ -100,6 +104,7 @@ internal class WhepPlaybackLifecycle(
         attempt.lastFrameAt = now
         // One isolated frame must not flash Live during an ongoing network stall.
         if (previousFrameAt == null || now - previousFrameAt >= FRAME_STALL_MILLIS) {
+            if (attempt.bufferingSince == null) attempt.bufferingSince = now
             attempt.recoveryStartedAt = now
             mutableStatus.value = WhepPlaybackStatus.Buffering(attempt.request)
         }
@@ -107,6 +112,7 @@ internal class WhepPlaybackLifecycle(
             val recoveryStarted = attempt.recoveryStartedAt
             if (recoveryStarted == null) attempt.recoveryStartedAt = now
             else if (now - recoveryStarted >= RECOVERY_MILLIS) {
+                attempt.bufferingSince = null
                 mutableStatus.value = WhepPlaybackStatus.Live(attempt.request, width, height)
             }
         } else {
@@ -119,10 +125,15 @@ internal class WhepPlaybackLifecycle(
     private fun checkFrameProgress(attempt: Attempt) {
         if (active !== attempt) return
         val lastFrameAt = attempt.lastFrameAt ?: return // Initial frame timeout belongs to setup.
-        val gap = clock() - lastFrameAt
+        val now = clock()
+        val gap = now - lastFrameAt
+        val bufferingDuration = attempt.bufferingSince?.let { now - it } ?: 0L
         when {
-            gap >= PLAYBACK_TIMEOUT_MILLIS -> fail(attempt,
-                "已持续 20 秒未收到可播放画面，请重试；语音通话仍然可用",
+            gap >= NO_FRAME_TIMEOUT_MILLIS -> fail(attempt,
+                "连续 8 秒未收到直播画面，语音通话仍然可用",
+                ScreenShareFailureCode.PlaybackStalled)
+            bufferingDuration >= PLAYBACK_TIMEOUT_MILLIS -> fail(attempt,
+                "已持续 20 秒无法连续播放，请重试；语音通话仍然可用",
                 ScreenShareFailureCode.PlaybackStalled)
             gap >= FRAME_STALL_MILLIS -> buffering(attempt)
         }
@@ -156,6 +167,7 @@ internal class WhepPlaybackLifecycle(
         // A static mobile screen still sends at 5 fps. Permit brief GOP/network gaps.
         const val FRAME_STALL_MILLIS = 1_500L
         const val RECOVERY_MILLIS = 300L
+        const val NO_FRAME_TIMEOUT_MILLIS = 8_000L
         const val PLAYBACK_TIMEOUT_MILLIS = 20_000L
     }
 
@@ -163,6 +175,7 @@ internal class WhepPlaybackLifecycle(
         lateinit var job: Job
         @Volatile var session: WhepSession? = null
         var lastFrameAt: Long? = null
+        var bufferingSince: Long? = null
         var recoveryStartedAt: Long? = null
     }
 }

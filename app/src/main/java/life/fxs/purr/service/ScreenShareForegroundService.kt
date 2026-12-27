@@ -15,9 +15,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import life.fxs.purr.R
+import life.fxs.purr.core.common.NetworkAvailability
 import life.fxs.purr.core.media.screenshare.ScreenCapturePermission
 import life.fxs.purr.core.media.screenshare.ScreenShareQuality
 import life.fxs.purr.core.media.screenshare.ScreenShareDiagnosticsStore
@@ -40,6 +47,8 @@ class ScreenShareForegroundService : Service() {
     @Inject lateinit var diagnostics: ScreenShareDiagnosticsStore
     @Inject lateinit var failures: ScreenShareFailureReporter
     @Inject lateinit var credentialRefresher: ScreenSharePublishCredentialRefresher
+    @Inject lateinit var networkAvailability: NetworkAvailability
+    private var networkMonitor: Job? = null
     private var diagnosticsEpoch = 0L
 
     private var publisher: RootEncoderWhipScreenPublisher? = null
@@ -124,7 +133,7 @@ class ScreenShareForegroundService : Service() {
                     }
                     override fun onQuality(request: ScreenSharePublishRequest, width: Int, height: Int,
                         fps: Double, bitrate: Long, targetBitrate: Int, queued: Int, capacity: Int,
-                        videoDrops: Long, audioDrops: Long,
+                        videoDrops: Long, audioDrops: Long, codec: String,
                     ) {
                         diagnostics.publish(epoch, ScreenShareQualitySample(
                             sampledAtMillis = android.os.SystemClock.elapsedRealtime(),
@@ -134,7 +143,7 @@ class ScreenShareForegroundService : Service() {
                             targetBitrateKbps = targetBitrate / 1_000.0,
                             queuedFrames = queued, queueCapacity = capacity,
                             droppedVideoFrames = videoDrops, droppedAudioFrames = audioDrops,
-                            codec = "H.265 / HEVC Main（硬件）",
+                            codec = codec,
                         ))
                     }
                     override fun onLive(request: ScreenSharePublishRequest) {
@@ -193,7 +202,14 @@ class ScreenShareForegroundService : Service() {
                 },
             )
             publisher?.start()
+            networkMonitor = CoroutineScope(Dispatchers.Main.immediate).launch {
+                networkAvailability.available.collectLatest {
+                    delay(NETWORK_SETTLE_MILLIS)
+                    publisher?.checkDefaultNetwork()
+                }
+            }
         } catch (error: Throwable) {
+            if (publisher == null) runCatching { projection.stop() }
             fail(request, error.message ?: "设备无法启动屏幕和系统音频编码",
                 (error as? ScreenShareFailureException)?.code ?: ScreenShareFailureCode.EncoderStart)
         }
@@ -297,6 +313,8 @@ class ScreenShareForegroundService : Service() {
     }
 
     private fun stopPublisherSafely() {
+        networkMonitor?.cancel()
+        networkMonitor = null
         diagnostics.stopPublishing(diagnosticsEpoch)
         val current = publisher
         publisher = null
@@ -312,6 +330,7 @@ class ScreenShareForegroundService : Service() {
     }
 
     companion object {
+        private const val NETWORK_SETTLE_MILLIS = 2_000L
         private const val CREDENTIAL_REFRESH_TIMEOUT_MILLIS = 15_000L
         private const val ACTION_START = "life.fxs.purr.action.START_SCREEN_SHARE"
         private const val ACTION_STOP = "life.fxs.purr.action.STOP_SCREEN_SHARE"
